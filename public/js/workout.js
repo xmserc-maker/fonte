@@ -1,6 +1,7 @@
-import { html, raw, $, $$, delegate, icon, fmtClock, fmtNum, fmtVolume, fmtDuration, fmtSet, store, uid, KIND_LABEL, KIND_NAME, FEELINGS  , est1rm } from './util.js';
+import { html, $, $$, delegate, icon, fmtClock, fmtNum, fmtVolume, fmtDuration, fmtSet, store, uid, KIND_LABEL, KIND_NAME, FEELINGS, est1rm } from './util.js';
 import { api, state, outbox, loadExercises, exerciseById, bus } from './api.js';
 import { sheet, actionSheet, confirmBox, promptBox, pickExercises, toast, toastError } from './ui.js';
+import { exThumb, exerciseSheet } from './exinfo.js';
 
 // ================= ÉTAT DE LA SÉANCE EN COURS =================
 // Persisté dans localStorage : on peut fermer l'app en pleine séance sans rien perdre.
@@ -10,7 +11,7 @@ export const active = {
   clear: () => { store.del('active'); store.del('rest'); }
 };
 
-const newSet = (from = {}) => ({ id: uid(), kind: from.kind || 'N', weight: from.weight ?? '', reps: from.reps ?? '', seconds: from.seconds ?? '', rpe: '', done: false });
+const newSet = (from = {}) => ({ id: uid(), kind: from.kind || 'N', weight: from.weight ?? '', reps: from.reps ?? '', seconds: from.seconds ?? '', rpe: from.rpe ?? '', done: false });
 
 function autoTitle(date = new Date()) {
   const h = date.getHours();
@@ -18,18 +19,21 @@ function autoTitle(date = new Date()) {
   return `Séance ${moment}`;
 }
 
-export function startWorkout({ routine = null, exercises = [] } = {}) {
+export function startWorkout({ routine = null, exercises = [], past = false } = {}) {
   const w = {
     client_id: uid(),
-    title: routine ? routine.name : autoTitle(),
+    title: routine ? routine.name : past ? 'Séance' : autoTitle(),
     notes: '',
-    started_at: Date.now(),
-    routine_id: routine ? routine.id : null,
+    started_at: past ? Date.now() - 3600000 : Date.now(),
+    past,
+    duration_s: past ? 3600 : undefined,
+    routine_id: routine ? routine.id ?? null : null,
     exercises: (routine ? routine.exercises : exercises).map((ex) => ({
       id: uid(),
       exercise_id: ex.exercise_id ?? ex.id,
       rest: ex.rest ?? state.me.default_rest,
       notes: ex.notes || '',
+      superset: ex.superset || null,
       sets: ex.sets && ex.sets.length ? ex.sets.map((s) => newSet({ kind: s.kind, weight: s.weight || '', reps: s.reps || '', seconds: s.seconds || '' })) : [newSet()]
     }))
   };
@@ -49,12 +53,55 @@ export function editWorkout(full) {
     visibility: full.visibility,
     feeling: full.feeling,
     exercises: full.exercises.map((ex) => ({
-      id: uid(), exercise_id: ex.exercise_id, rest: state.me.default_rest, notes: ex.notes,
+      id: uid(), exercise_id: ex.exercise_id, rest: state.me.default_rest, notes: ex.notes, superset: ex.superset || null,
       sets: ex.sets.map((s) => ({ ...newSet(s), rpe: s.rpe ?? '', done: true }))
     }))
   };
   active.save(w);
   return w;
+}
+
+// ================= SURCHARGE PROGRESSIVE =================
+// Double progression : si toutes les séries de travail ont tenu les reps → on monte la charge,
+// sinon même charge et on vise une rep de plus.
+const STEP = { Barre: 2.5, Smith: 2.5, Machine: 2.5, Poulie: 2.5, 'Haltères': 2, Kettlebell: 4, 'Poids du corps': 2.5, 'Élastique': 0, Autre: 2.5 };
+export function suggestion(prevSets, info) {
+  const work = (prevSets || []).filter((s) => s.kind !== 'W');
+  if (!work.length) return null;
+  if (info.type === 'time') {
+    const best = Math.max(...work.map((s) => s.seconds));
+    return best ? { seconds: best + 5, weight: '', reps: '', label: `${best + 5} s`, why: '+5 s par rapport à ta meilleure série' } : null;
+  }
+  const top = Math.max(...work.map((s) => s.weight));
+  const atTop = work.filter((s) => s.weight === top);
+  const firstReps = atTop[0].reps;
+  if (info.type === 'bodyweight' && !top) {
+    const best = Math.max(...work.map((s) => s.reps));
+    return { weight: '', reps: best + 1, seconds: '', label: `${best + 1} reps`, why: '1 répétition de plus que ta meilleure série' };
+  }
+  const held = atTop.length >= Math.min(2, work.length) && atTop.every((s) => s.reps >= firstReps);
+  const step = STEP[info.equipment] ?? 2.5;
+  if (held && step && firstReps >= 5) {
+    const nw = Math.round((top + step) * 100) / 100;
+    return { weight: nw, reps: firstReps, seconds: '', label: `${fmtNum(nw)} kg × ${firstReps}`, why: `Toutes tes séries ont tenu : +${fmtNum(step)} kg` };
+  }
+  const target = Math.max(...atTop.map((s) => s.reps));
+  return { weight: top, reps: Math.max(target, firstReps) + (held ? 1 : 0), seconds: '', label: `${fmtNum(top)} kg × ${Math.max(target, firstReps) + (held ? 1 : 0)}`, why: held ? '1 répétition de plus à la même charge' : 'Même charge : vise les reps sur toutes les séries' };
+}
+
+// Échauffement progressif vers la première série de travail
+function warmupSets(target, info) {
+  if (!target || target < 20) return [];
+  const round = (x) => Math.max(0, Math.round(x / 2.5) * 2.5);
+  const plan = info.equipment === 'Barre' || info.equipment === 'Smith'
+    ? [[20, 10], [target * 0.4, 8], [target * 0.6, 5], [target * 0.8, 3]]
+    : [[target * 0.5, 10], [target * 0.75, 5]];
+  const out = [];
+  for (const [w, r] of plan) {
+    const v = round(w);
+    if (v > 0 && v < target && !out.some((s) => s.weight === v)) out.push({ kind: 'W', weight: String(v), reps: String(r) });
+  }
+  return out;
 }
 
 // ================= CHRONO DE REPOS =================
@@ -74,12 +121,21 @@ function beep() {
     });
   } catch { /* audio indisponible */ }
 }
+function notifyRestEnd() {
+  if (document.visibilityState === 'visible' || !('Notification' in window) || Notification.permission !== 'granted') return;
+  navigator.serviceWorker?.ready.then((r) => r.showNotification('Repos terminé', { body: 'Série suivante 💪', tag: 'rest', renotify: true, icon: '/icons/icon-192.png', vibrate: [300, 120, 300] })).catch(() => {});
+}
 export const rest = {
   get: () => store.get('rest'),
   start(seconds) {
     if (!seconds) return;
     store.set('rest', { end: Date.now() + seconds * 1000, total: seconds });
     try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); } catch { /* */ }
+    // demande (une fois) l'autorisation de prévenir quand l'app est en arrière-plan
+    if ('Notification' in window && Notification.permission === 'default' && !store.get('askedNotif')) {
+      store.set('askedNotif', 1);
+      Notification.requestPermission().catch(() => {});
+    }
     renderRestBar();
   },
   add(sec) {
@@ -119,6 +175,7 @@ export function renderRestBar() {
       rest.stop();
       beep();
       if (navigator.vibrate) navigator.vibrate([300, 120, 300]);
+      notifyRestEnd();
       toast('Repos terminé, série suivante 💪');
       return;
     }
@@ -127,6 +184,18 @@ export function renderRestBar() {
   };
   tick();
   if (!restTick) restTick = setInterval(tick, 250);
+}
+
+// Lettres des supersets dans l'ordre d'apparition
+function supersetLetters(exercises) {
+  const map = new Map();
+  for (const ex of exercises) if (ex.superset && !map.has(ex.superset)) map.set(ex.superset, String.fromCharCode(65 + map.size));
+  return map;
+}
+function cleanSupersets(w) {
+  const counts = {};
+  for (const ex of w.exercises) if (ex.superset) counts[ex.superset] = (counts[ex.superset] || 0) + 1;
+  for (const ex of w.exercises) if (ex.superset && counts[ex.superset] < 2) ex.superset = null;
 }
 
 // ================= VUE : CARNET EN DIRECT =================
@@ -139,9 +208,9 @@ export async function logView(el, { go }) {
   let w = active.get();
   if (!w) { go('#/start', true); return; }
   await loadExercises();
-  keepAwake();
+  if (!w.past && !w.edit_id) keepAwake();
 
-  let previous = {};
+  const previous = {};
   const loadPrevious = async () => {
     const ids = [...new Set(w.exercises.map((e) => e.exercise_id))].filter((id) => !previous[id]);
     if (!ids.length) return;
@@ -149,6 +218,7 @@ export async function logView(el, { go }) {
   };
   const save = () => active.save(w);
   const findEx = (id) => w.exercises.find((e) => e.id === id);
+  const infoOf = (ex) => exerciseById(ex.exercise_id) || { name: '?', type: 'weight', muscle: '', equipment: 'Autre' };
 
   const stats = () => {
     let volume = 0, sets = 0;
@@ -164,7 +234,7 @@ export async function logView(el, { go }) {
     const above = ex.sets[i - 1];
     const carry = above && above.done && above.kind !== 'W' && s.kind !== 'W' && above.weight !== '' ? fmtNum(above.weight) : null;
     return html`<div class="set-row ${s.done ? 'done' : ''}" data-set="${s.id}">
-      <button class="set-kind k${s.kind}" data-act="kind" aria-label="Type de série">${s.kind === 'N' ? n : KIND_LABEL[s.kind]}</button>
+      <button class="set-kind k${s.kind}" data-act="kind" aria-label="Options de la série">${s.kind === 'N' ? n : KIND_LABEL[s.kind]}${s.rpe ? html`<i class="rpe">@${fmtNum(s.rpe)}</i>` : ''}</button>
       <button class="set-prev" data-act="useprev" ${prev ? '' : 'disabled'}>${prev ? fmtSet(prev, info.type).replace(' kg × ', '×') : '—'}</button>
       ${isTime
         ? html`<input class="set-in" data-f="seconds" inputmode="numeric" placeholder="${prev ? prev.seconds : 's'}" value="${s.seconds}" aria-label="Secondes">`
@@ -177,38 +247,54 @@ export async function logView(el, { go }) {
   };
 
   const exCard = (ex) => {
-    const info = exerciseById(ex.exercise_id) || { name: '?', type: 'weight', muscle: '' };
+    const info = infoOf(ex);
     const isTime = info.type === 'time';
-    return html`<section class="ex-card" data-ex="${ex.id}">
+    const sug = !ex.sets.some((s) => s.done) && !w.edit_id ? suggestion(previous[ex.exercise_id], info) : null;
+    const letters = supersetLetters(w.exercises);
+    const idx = w.exercises.indexOf(ex);
+    const prevSame = ex.superset && w.exercises[idx - 1] && w.exercises[idx - 1].superset === ex.superset;
+    const nextSame = ex.superset && w.exercises[idx + 1] && w.exercises[idx + 1].superset === ex.superset;
+    return html`<section class="ex-card ${ex.superset ? 'ss' : ''} ${prevSame ? 'ss-join-top' : ''} ${nextSame ? 'ss-join-bottom' : ''}" data-ex="${ex.id}">
+      ${ex.superset && !prevSame ? html`<div class="ss-label">Superset ${letters.get(ex.superset)} · enchaîne sans repos</div>` : ''}
       <div class="ex-head">
-        <button class="ex-title" data-act="history"><b>${info.name}</b><small>${info.muscle}</small></button>
+        <button class="ex-thumb-btn" data-act="info" aria-label="Fiche de l’exercice">${exThumb(info)}</button>
+        <button class="ex-title" data-act="info"><b>${info.name}</b><small>${info.muscle} · ${info.equipment}</small></button>
         <button class="icon-btn" data-act="exmenu" aria-label="Options">${icon('more')}</button>
       </div>
       ${ex.notes ? html`<p class="ex-note" data-act="note">${ex.notes}</p>` : ''}
+      ${sug ? html`<button class="suggest" data-act="apply" title="${sug.why}">💡 <span class="grow">Objectif du jour : <b>${sug.label}</b><small>${sug.why}</small></span><span class="suggest-go">Appliquer</span></button>` : ''}
       <button class="ex-rest" data-act="resttime">${icon('timer')} Repos ${ex.rest ? fmtClock(ex.rest) : 'désactivé'}</button>
       <div class="set-head"><span>Série</span><span>Précédent</span><span>${isTime ? 'Secondes' : info.type === 'bodyweight' ? '+kg' : 'kg'}</span><span>${isTime ? '+kg' : 'Reps'}</span><span></span></div>
       ${ex.sets.map((s, i) => setRow(ex, s, i, info))}
-      <button class="add-set" data-act="addset">${icon('plus')} Ajouter une série</button>
+      <div class="row gap"><button class="add-set grow" data-act="addset">${icon('plus')} Série</button>
+      ${info.type === 'weight' && !ex.sets.some((s) => s.kind === 'W') ? html`<button class="add-set" data-act="warmup">🔥 Échauffement</button>` : ''}</div>
     </section>`;
   };
 
+  const headerLabel = () => (w.edit_id ? 'Modification' : w.past ? 'Séance passée' : 'En cours');
   const render = () => {
     const st = stats();
     el.innerHTML = html`
       <header class="topbar log-top">
         <button class="icon-btn" data-act="minimize" aria-label="Réduire">${icon('down')}</button>
-        <div class="log-clock"><b data-clock>0:00</b><small>${w.edit_id ? 'Modification' : 'En cours'}</small></div>
+        <div class="log-clock"><b data-clock>0:00</b><small>${headerLabel()}</small></div>
         <button class="btn primary sm" data-act="finish">${w.edit_id ? 'Enregistrer' : 'Terminer'}</button>
       </header>
       <div class="log-stats"><div><small>Volume</small><b data-vol>${fmtVolume(st.volume)}</b></div><div><small>Séries</small><b data-sets>${st.sets}</b></div><div><small>Exercices</small><b>${w.exercises.length}</b></div></div>
       <input class="title-input" data-title value="${w.title}" maxlength="80" aria-label="Nom de la séance">
       <div class="log">
-        ${w.exercises.length ? w.exercises.map(exCard) : html`<div class="empty small"><p>Ajoute ton premier exercice pour commencer.</p></div>`}
-        <button class="btn primary block" data-act="addex">${icon('plus')} Ajouter un exercice</button>
-        <div class="row gap"><button class="btn ghost grow" data-act="tools">${icon('tool')} Calcul disques</button>
+        ${w.exercises.length ? w.exercises.map(exCard) : html`<div class="empty small"><p>Ajoute ton premier exercice : choisis un groupe musculaire, coche les exercices, c’est parti.</p></div>`}
+        <button class="btn primary block lg" data-act="addex">${icon('plus')} Ajouter des exercices</button>
+        <div class="row gap"><button class="btn ghost grow" data-act="tools">${icon('tool')} Disques</button>
         <button class="btn ghost grow danger-text" data-act="discard">${w.edit_id ? 'Annuler les modifs' : 'Abandonner'}</button></div>
+        <p class="muted small center">Astuce : ✓ sur une série vide reprend les valeurs proposées. Touche le numéro de série pour échauffement, dégressive, RPE…</p>
       </div>`.s;
     tickClock();
+  };
+
+  const rerenderCard = (ex) => {
+    const card = $(`[data-ex="${ex.id}"]`, el);
+    if (card) card.outerHTML = exCard(ex).s;
   };
 
   const refreshStats = () => {
@@ -221,7 +307,7 @@ export async function logView(el, { go }) {
   const tickClock = () => {
     const c = $('[data-clock]', el);
     if (!c) return false;
-    c.textContent = fmtClock(w.edit_id ? (w.duration_s || 0) : (Date.now() - w.started_at) / 1000);
+    c.textContent = w.edit_id || w.past ? fmtDuration(w.duration_s || 0) : fmtClock((Date.now() - w.started_at) / 1000);
     return true;
   };
   const clock = setInterval(() => { if (!tickClock()) clearInterval(clock); }, 1000);
@@ -240,7 +326,7 @@ export async function logView(el, { go }) {
     save();
     if (s.done) refreshStats();
   });
-  // Entrée sur le champ reps = valider la série
+  // Entrée : passe au champ suivant puis valide la série
   el.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || !e.target.classList.contains('set-in')) return;
     e.preventDefault();
@@ -257,19 +343,19 @@ export async function logView(el, { go }) {
     const ex = exEl && findEx(exEl.dataset.ex);
     const setEl = b.closest('[data-set]');
     const s = ex && setEl && ex.sets.find((x) => x.id === setEl.dataset.set);
-    return { ex, s, info: ex && (exerciseById(ex.exercise_id) || {}) };
+    return { ex, s, info: ex && infoOf(ex) };
   };
 
   const h = {
     minimize: () => go('#/'),
+    info: (b) => exerciseSheet(ctx(b).info, { go }),
     done: (b) => {
       const { ex, s, info } = ctx(b);
       const idx = ex.sets.indexOf(s);
       const prev = previous[ex.exercise_id] && previous[ex.exercise_id][idx];
       if (!s.done) {
-        // valeurs vides → on reprend ce qui était suggéré (précédent ou série au-dessus)
+        // valeurs vides → la charge suit la série du dessus faite aujourd'hui, les reps visent la dernière séance
         const above = ex.sets[idx - 1];
-        // la charge suit la série du dessus déjà faite aujourd'hui ; les reps visent la dernière séance
         const aboveDone = above && above.done && above.kind !== 'W' && s.kind !== 'W';
         const fill = (f) => {
           if (s[f] !== '' && s[f] !== undefined) return;
@@ -282,51 +368,96 @@ export async function logView(el, { go }) {
         if (info.type === 'weight' && s.weight === '') s.weight = '0';
         s.done = true;
         if (navigator.vibrate) navigator.vibrate(30);
-        // Détection de record en direct
+        // record en direct (une fois par exercice)
         const best = Math.max(0, ...((previous[ex.exercise_id] || []).filter((p) => p.kind !== 'W').map((p) => est1rm(p.weight, p.reps))));
         if (info.type === 'weight' && previous[ex.exercise_id] && est1rm(+s.weight, +s.reps) > best && s.kind !== 'W' && !ex.prToast) { ex.prToast = true; toast('🏆 Mieux que la dernière fois !', 'gold'); }
-        if (ex.rest && s.kind !== 'W') rest.start(ex.rest);
+        // repos : en superset, on enchaîne d'abord les autres exercices du groupe
+        if (s.kind !== 'W') {
+          const i = w.exercises.indexOf(ex);
+          const next = w.exercises[i + 1];
+          if (ex.superset && next && next.superset === ex.superset) {
+            toast(`Superset → ${infoOf(next).name}`);
+            setTimeout(() => $(`[data-ex="${next.id}"]`, el)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 150);
+          } else if (!w.past && !w.edit_id) {
+            const group = ex.superset ? w.exercises.filter((x) => x.superset === ex.superset) : [ex];
+            const restTime = Math.max(...group.map((x) => x.rest || 0));
+            if (restTime) rest.start(restTime);
+            if (ex.superset) { const first = group[0]; setTimeout(() => $(`[data-ex="${first.id}"]`, el)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 150); }
+          }
+        }
       } else s.done = false;
       save();
-      const card = b.closest('[data-ex]');
-      card.outerHTML = exCard(ex).s;
+      rerenderCard(ex);
       refreshStats();
-      // focus sur la série suivante
-      if (s.done && !('ontouchstart' in window)) { const next = ex.sets[idx + 1]; if (next && !next.done) { const r = $(`[data-set="${next.id}"] .set-in`, el); if (r) r.focus({ preventScroll: false }); } }
+      if (s.done && !('ontouchstart' in window)) { const next = ex.sets[idx + 1]; if (next && !next.done) $(`[data-set="${next.id}"] .set-in`, el)?.focus(); }
     },
     useprev: (b) => {
-      const { ex, s, info } = ctx(b);
+      const { ex, s } = ctx(b);
       const prev = previous[ex.exercise_id][ex.sets.indexOf(s)];
       if (!prev) return;
       s.weight = String(prev.weight || ''); s.reps = String(prev.reps || ''); s.seconds = String(prev.seconds || '');
-      save();
-      b.closest('[data-set]').outerHTML = setRow(ex, s, ex.sets.indexOf(s), info).s;
+      save(); rerenderCard(ex);
+    },
+    apply: (b) => {
+      const { ex, info } = ctx(b);
+      const sug = suggestion(previous[ex.exercise_id], info);
+      if (!sug) return;
+      for (const s of ex.sets) if (!s.done && s.kind !== 'W') { s.weight = String(sug.weight); s.reps = String(sug.reps); s.seconds = String(sug.seconds); }
+      save(); rerenderCard(ex);
+      toast('Objectif appliqué à tes séries');
+    },
+    warmup: (b) => {
+      const { ex, info } = ctx(b);
+      const firstWork = ex.sets.find((s) => s.kind !== 'W');
+      const prevW = (previous[ex.exercise_id] || []).filter((p) => p.kind !== 'W');
+      const target = +(firstWork && firstWork.weight) || (prevW.length ? Math.max(...prevW.map((p) => p.weight)) : 0);
+      if (!target) { toast('Indique d’abord la charge de ta première série', 'err'); return; }
+      const ws = warmupSets(target, info);
+      if (!ws.length) { toast('Charge trop légère pour un échauffement'); return; }
+      ex.sets.unshift(...ws.map((s) => newSet(s)));
+      save(); rerenderCard(ex);
+      toast(`${ws.length} séries d’échauffement ajoutées`);
     },
     kind: async (b) => {
-      const { ex, s } = ctx(b);
-      const v = await actionSheet('Type de série', [
-        ...['N', 'W', 'D', 'F'].map((k) => ({ label: `${KIND_LABEL[k] ? KIND_LABEL[k] + ' · ' : ''}${KIND_NAME[k]}`, value: k })),
+      const { ex, s, info } = ctx(b);
+      const v = await actionSheet('Série', [
+        ...['N', 'W', 'D', 'F'].map((k) => ({ label: `${KIND_LABEL[k] ? KIND_LABEL[k] + ' · ' : ''}${KIND_NAME[k]}${s.kind === k ? ' ✓' : ''}`, value: k })),
+        { label: `Effort ressenti (RPE)${s.rpe ? ` : ${fmtNum(s.rpe)}` : ''}`, value: 'rpe', icon: 'fire' },
+        ...(info.type !== 'time' && +s.weight > 20 ? [{ label: `Disques pour ${fmtNum(s.weight)} kg`, value: 'plates', icon: 'tool' }] : []),
         { label: 'Supprimer la série', value: 'del', icon: 'trash', danger: true }
       ]);
       if (!v) return;
-      if (v === 'del') ex.sets.splice(ex.sets.indexOf(s), 1); else s.kind = v;
-      save(); render();
+      if (v === 'plates') return plateSheet(s.weight);
+      if (v === 'rpe') {
+        const r = await actionSheet('RPE : à quel point c’était dur ?', [
+          { label: '10 · Échec, plus rien dans le réservoir', value: '10' },
+          { label: '9,5 · Peut-être une rep de plus', value: '9.5' },
+          { label: '9 · Encore 1 rep possible', value: '9' },
+          { label: '8,5 · 1 à 2 reps possibles', value: '8.5' },
+          { label: '8 · Encore 2 reps possibles', value: '8' },
+          { label: '7 · Encore 3 reps possibles', value: '7' },
+          { label: '6 · Facile, 4 reps ou plus', value: '6' },
+          { label: 'Aucun', value: 'none' }
+        ]);
+        if (r === null) return;
+        s.rpe = r === 'none' ? '' : r;
+      } else if (v === 'del') ex.sets.splice(ex.sets.indexOf(s), 1);
+      else s.kind = v;
+      save(); rerenderCard(ex); refreshStats();
     },
     addset: (b) => {
       const { ex } = ctx(b);
       const last = ex.sets[ex.sets.length - 1];
-      ex.sets.push(newSet(last ? { kind: last.kind === 'W' ? 'N' : last.kind, weight: last.weight, reps: last.reps, seconds: last.seconds } : {}));
-      save(); render();
-      const id = ex.sets[ex.sets.length - 1].id;
-      const r = $(`[data-set="${id}"] .set-in`, el); if (r) r.focus();
+      ex.sets.push(newSet(last ? { kind: last.kind === 'W' ? 'N' : last.kind, weight: last.done ? '' : last.weight, reps: last.done ? '' : last.reps, seconds: last.done ? '' : last.seconds } : {}));
+      save(); rerenderCard(ex);
     },
     addex: async () => {
       const picked = await pickExercises();
       if (!picked.length) return;
-      for (const p of picked) w.exercises.push({ id: uid(), exercise_id: p.id, rest: state.me.default_rest, notes: '', sets: [newSet(), newSet(), newSet()] });
+      for (const p of picked) w.exercises.push({ id: uid(), exercise_id: p.id, rest: state.me.default_rest, notes: '', superset: null, sets: [newSet(), newSet(), newSet()] });
       save();
       await loadPrevious();
-      // pré-remplit le nombre de séries avec celui de la dernière fois
+      // reprend le nombre de séries de la dernière fois
       for (const ex of w.exercises.slice(-picked.length)) {
         const prev = previous[ex.exercise_id];
         if (prev && prev.length) ex.sets = prev.map((p) => newSet({ kind: p.kind }));
@@ -338,18 +469,29 @@ export async function logView(el, { go }) {
     exmenu: async (b) => {
       const { ex, info } = ctx(b);
       const i = w.exercises.indexOf(ex);
+      const next = w.exercises[i + 1];
       const v = await actionSheet(info.name, [
+        { label: 'Fiche et consignes', value: 'info', icon: 'note' },
         { label: 'Historique et records', value: 'history', icon: 'chart' },
-        { label: 'Ajouter une note', value: 'note', icon: 'note' },
+        ...(next && (!ex.superset || ex.superset !== next.superset) ? [{ label: `Superset avec ${infoOf(next).name}`, value: 'ss', icon: 'swap' }] : []),
+        ...(ex.superset ? [{ label: 'Retirer du superset', value: 'unss', icon: 'x' }] : []),
+        { label: 'Ajouter une note', value: 'note', icon: 'edit' },
         { label: 'Temps de repos', value: 'rest', icon: 'timer' },
         { label: 'Remplacer l’exercice', value: 'replace', icon: 'swap' },
         ...(i > 0 ? [{ label: 'Monter', value: 'up', icon: 'up' }] : []),
         ...(i < w.exercises.length - 1 ? [{ label: 'Descendre', value: 'down', icon: 'down' }] : []),
         { label: 'Retirer l’exercice', value: 'remove', icon: 'trash', danger: true }
       ]);
+      if (v === 'info') return exerciseSheet(info, { go });
       if (v === 'history') return go(`#/exercise/${ex.exercise_id}`);
       if (v === 'note') return h.note(b);
       if (v === 'rest') return h.resttime(b);
+      if (v === 'ss') {
+        const g = ex.superset || next.superset || Math.max(0, ...w.exercises.map((x) => x.superset || 0)) + 1;
+        ex.superset = g; next.superset = g;
+        toast('Superset créé : enchaîne les deux exercices, le repos vient après le dernier');
+      }
+      if (v === 'unss') ex.superset = null;
       if (v === 'replace') {
         const [p] = await pickExercises({ multi: false, title: 'Remplacer par…' });
         if (p) { ex.exercise_id = p.id; await loadPrevious(); }
@@ -359,19 +501,18 @@ export async function logView(el, { go }) {
         if (ex.sets.some((s) => s.done) && !(await confirmBox(`Retirer ${info.name} et ses séries validées ?`, { ok: 'Retirer', danger: true }))) return;
         w.exercises.splice(i, 1);
       }
-      if (v) { save(); render(); }
+      if (v) { cleanSupersets(w); save(); render(); }
     },
-    history: (b) => go(`#/exercise/${ctx(b).ex.exercise_id}`),
     note: async (b) => {
       const { ex } = ctx(b);
       const v = await promptBox('Note sur l’exercice', { value: ex.notes, placeholder: 'Réglage machine, sensation, consigne…', multiline: true });
-      if (v !== null) { ex.notes = v.trim().slice(0, 300); save(); render(); }
+      if (v !== null) { ex.notes = v.trim().slice(0, 300); save(); rerenderCard(ex); }
     },
     resttime: async (b) => {
       const { ex } = ctx(b);
       const opts = [0, 30, 45, 60, 90, 120, 150, 180, 240, 300];
       const v = await actionSheet('Temps de repos', opts.map((s) => ({ label: s ? fmtClock(s) + (s === ex.rest ? ' ✓' : '') : 'Désactivé', value: String(s) })));
-      if (v !== null) { ex.rest = +v; save(); render(); }
+      if (v !== null) { ex.rest = +v; save(); rerenderCard(ex); }
     },
     tools: () => plateSheet(),
     discard: async () => {
@@ -388,12 +529,15 @@ export async function logView(el, { go }) {
 }
 
 // ================= FIN DE SÉANCE =================
+const toLocalInput = (t) => { const d = new Date(t); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+
 function finishSheet(w, go) {
   const doneSets = w.exercises.reduce((n, ex) => n + ex.sets.filter((s) => s.done).length, 0);
   const pending = w.exercises.reduce((n, ex) => n + ex.sets.filter((s) => !s.done && (s.reps !== '' || s.seconds !== '')).length, 0);
   if (!doneSets) { toast('Valide au moins une série (bouton ✓)', 'err'); return; }
   const workSets = w.exercises.reduce((n, ex) => n + ex.sets.filter((s) => s.done && s.kind !== 'W').length, 0);
-  const duration = w.edit_id ? (w.duration_s || 0) : Math.round((Date.now() - w.started_at) / 1000);
+  const manualTime = !!(w.edit_id || w.past);
+  const duration = manualTime ? (w.duration_s || 0) : Math.round((Date.now() - w.started_at) / 1000);
   let volume = 0;
   for (const ex of w.exercises) for (const s of ex.sets) if (s.done && s.kind !== 'W') volume += (+s.weight || 0) * (+s.reps || 0);
   let feeling = w.feeling || null;
@@ -407,7 +551,9 @@ function finishSheet(w, go) {
       ${pending ? html`<p class="hint warn">${pending} série${pending > 1 ? 's' : ''} non validée${pending > 1 ? 's' : ''} ne ser${pending > 1 ? 'ont' : 'a'} pas enregistrée${pending > 1 ? 's' : ''}.</p>` : ''}
       <label class="field"><span>Titre</span><input class="input" name="title" maxlength="80" value="${w.title}" required></label>
       <label class="field"><span>Description</span><textarea class="input" name="notes" rows="3" maxlength="2000" placeholder="Comment ça s'est passé ? Les autres pourront réagir.">${w.notes}</textarea></label>
-      ${w.edit_id ? html`<label class="field"><span>Durée (minutes)</span><input class="input" name="duration" inputmode="numeric" value="${Math.round(duration / 60)}"></label>` : ''}
+      ${manualTime ? html`<div class="row gap">
+        <label class="field grow"><span>Date et heure</span><input class="input" type="datetime-local" name="when" value="${toLocalInput(w.started_at)}" max="${toLocalInput(Date.now())}" required></label>
+        <label class="field"><span>Durée (min)</span><input class="input" name="duration" inputmode="numeric" value="${Math.round(duration / 60)}"></label></div>` : ''}
       <div class="field"><span>Ressenti</span><div class="feelings">${FEELINGS.map((f, i) => html`<button type="button" class="feel ${feeling === i + 1 ? 'on' : ''}" data-act="feel" data-v="${i + 1}">${f}</button>`)}</div></div>
       <label class="field"><span>Qui peut voir cette séance ?</span><select class="input" name="visibility">
         <option value="public" ${(w.visibility || 'public') === 'public' ? 'selected' : ''}>Tout le monde</option>
@@ -424,15 +570,16 @@ function finishSheet(w, go) {
       const f = new FormData(e.target);
       const btn = $('button[type=submit]', el); btn.disabled = true;
       const exercises = w.exercises.map((ex) => ({
-        exercise_id: ex.exercise_id, notes: ex.notes,
+        exercise_id: ex.exercise_id, notes: ex.notes, superset: ex.superset || null,
         sets: ex.sets.filter((s) => s.done).map((s) => ({ kind: s.kind, weight: +s.weight || 0, reps: +s.reps || 0, seconds: +s.seconds || 0, rpe: s.rpe === '' ? null : +s.rpe }))
       })).filter((ex) => ex.sets.length);
+      const startedAt = manualTime && f.get('when') ? new Date(f.get('when')).getTime() : w.started_at;
       const payload = {
-        client_id: w.client_id, title: f.get('title'), notes: f.get('notes'), started_at: w.started_at,
-        duration_s: w.edit_id ? Math.round((+f.get('duration') || 0) * 60) : duration,
+        client_id: w.client_id, title: f.get('title'), notes: f.get('notes'), started_at: startedAt,
+        duration_s: manualTime ? Math.round((+f.get('duration') || 0) * 60) : duration,
         visibility: f.get('visibility'), feeling, exercises
       };
-      const routineBody = { name: payload.title, exercises: w.exercises.filter((ex) => ex.sets.some((s) => s.done)).map((ex) => ({ exercise_id: ex.exercise_id, rest: ex.rest, notes: ex.notes, sets: ex.sets.filter((s) => s.done).map((s) => ({ kind: s.kind, weight: +s.weight || 0, reps: +s.reps || 0, seconds: +s.seconds || 0 })) })) };
+      const routineBody = { name: payload.title, exercises: w.exercises.filter((ex) => ex.sets.some((s) => s.done)).map((ex) => ({ exercise_id: ex.exercise_id, rest: ex.rest, notes: ex.notes, superset: ex.superset || null, sets: ex.sets.filter((s) => s.done).map((s) => ({ kind: s.kind, weight: +s.weight || 0, reps: +s.reps || 0, seconds: +s.seconds || 0 })) })) };
       try {
         const saved = w.edit_id
           ? await api(`/workouts/${w.edit_id}`, { method: 'PUT', body: payload })
@@ -511,44 +658,59 @@ export function plateSheet(target = '') {
       b.classList.toggle('on'); store.set('plates', conf); upd();
     } });
     upd();
-    setTimeout(() => $('[data-t]', el).focus(), 60);
+    if (!target) setTimeout(() => $('[data-t]', el).focus(), 60);
   });
 }
 
 // ================= ÉCRAN DE DÉPART =================
+const thumbs = (exs) => html`<div class="thumb-row">${exs.slice(0, 6).map((e) => exThumb(e, 'sm'))}${exs.length > 6 ? html`<span class="more-n">+${exs.length - 6}</span>` : ''}</div>`;
+
 export async function startView(el, { go }) {
   if (active.get()) { go('#/log', true); return; }
-  const routines = await api('/routines');
+  const [routines, programs] = await Promise.all([api('/routines'), api('/programs')]);
+  let openProg = null;
   const render = () => {
     el.innerHTML = html`
       <header class="topbar"><h1 class="big">Nouvelle séance</h1></header>
       <div class="page stack">
         <button class="btn primary block lg" data-act="empty">${icon('play')} Démarrer une séance vide</button>
+        <button class="btn ghost block" data-act="past">${icon('calendar')} Noter une séance déjà faite</button>
         <div class="section-head"><h2>Mes routines</h2><button class="link" data-act="newroutine">${icon('plus')} Créer</button></div>
         ${routines.length ? routines.map((r) => html`<article class="card routine">
           <div class="row"><div class="grow"><h3>${r.name}</h3><p class="muted small">${r.exercises.map((e) => e.name).join(' · ')}</p></div>
           <button class="icon-btn" data-act="rmenu" data-id="${r.id}" aria-label="Options">${icon('more')}</button></div>
+          ${thumbs(r.exercises)}
           <button class="btn block" data-act="startr" data-id="${r.id}">${icon('play')} Lancer · ${r.exercises.length} exercice${r.exercises.length > 1 ? 's' : ''}, ${r.exercises.reduce((n, e) => n + e.sets.length, 0)} séries</button>
-        </article>`) : html`<div class="card muted small">Une routine, c'est un modèle de séance (ex. « Push », « Jambes »). Crée-en une, ou coche « Enregistrer comme routine » à la fin d'une séance.</div>`}
+        </article>`) : html`<div class="card muted small">Une routine, c'est un modèle de séance (ex. « Push », « Jambes »). Crée-en une, copie un programme ci-dessous, ou coche « Enregistrer comme routine » à la fin d'une séance.</div>`}
         <div class="section-head"><h2>Programmes prêts à l’emploi</h2></div>
-        ${TEMPLATES.map((t, i) => html`<article class="card routine">
-          <h3>${t.name}</h3><p class="muted small">${t.desc}</p>
-          <div class="row gap"><button class="btn grow" data-act="tpl" data-i="${i}">${icon('play')} Lancer</button><button class="btn ghost" data-act="tplsave" data-i="${i}">${icon('copy')} Copier</button></div>
+        ${programs.map((p) => html`<article class="card routine">
+          <div class="row"><h3 class="grow">${p.name}</h3><span class="tag">${p.level}</span></div>
+          <p class="muted small">${p.desc}</p>
+          ${thumbs(p.exercises)}
+          ${openProg === p.id ? html`<ul class="prog-list">${p.exercises.map((e) => html`<li><span class="grow">${e.superset ? '⇄ ' : ''}${e.name}</span><small>${e.sets.length} × ${e.type === 'time' ? e.sets[0].seconds + ' s' : e.sets[0].reps}</small></li>`)}</ul>` : ''}
+          <div class="row gap"><button class="btn grow" data-act="prog" data-i="${p.id}">${icon('play')} Lancer</button>
+          <button class="btn ghost" data-act="progview" data-i="${p.id}" aria-label="Détail">${icon(openProg === p.id ? 'up' : 'list')}</button>
+          <button class="btn ghost" data-act="progsave" data-i="${p.id}">${icon('copy')} Copier</button></div>
         </article>`)}
       </div>`.s;
   };
   render();
   await loadExercises();
-  const byName = (n) => state.exercises.find((e) => e.name === n);
-  const tplRoutine = (t) => ({ name: t.name, exercises: t.ex.map(([n, sets, reps]) => ({ exercise_id: byName(n)?.id, rest: state.me.default_rest, sets: Array.from({ length: sets }, () => ({ kind: 'N', reps, weight: '' })) })).filter((e) => e.exercise_id) });
+  const progRoutine = (p) => ({ name: p.name, exercises: p.exercises.map((e) => ({ ...e, sets: e.sets.map((s) => ({ ...s, weight: '' })) })) });
   delegate(el, {
     empty: () => { startWorkout(); go('#/log'); },
+    past: () => { startWorkout({ past: true }); go('#/log'); },
     startr: (b) => { startWorkout({ routine: routines.find((r) => r.id === +b.dataset.id) }); go('#/log'); },
     newroutine: () => go('#/routine/new'),
-    tpl: (b) => { startWorkout({ routine: tplRoutine(TEMPLATES[+b.dataset.i]) }); go('#/log'); },
-    tplsave: async (b) => {
-      try { await api('/routines', { method: 'POST', body: tplRoutine(TEMPLATES[+b.dataset.i]) }); toast('Ajouté à tes routines'); routines.splice(0, routines.length, ...(await api('/routines'))); render(); }
-      catch (e) { toastError(e); }
+    prog: (b) => { startWorkout({ routine: progRoutine(programs[+b.dataset.i]) }); go('#/log'); },
+    progview: (b) => { openProg = openProg === +b.dataset.i ? null : +b.dataset.i; render(); },
+    progsave: async (b) => {
+      const p = programs[+b.dataset.i];
+      try {
+        await api('/routines', { method: 'POST', body: { name: p.name, exercises: p.exercises.map((e) => ({ exercise_id: e.exercise_id, rest: e.rest, superset: e.superset, sets: e.sets })) } });
+        toast('Ajouté à tes routines');
+        routines.splice(0, routines.length, ...(await api('/routines'))); render();
+      } catch (e) { toastError(e); }
     },
     rmenu: async (b) => {
       const r = routines.find((x) => x.id === +b.dataset.id);
@@ -565,13 +727,6 @@ export async function startView(el, { go }) {
   });
 }
 
-const TEMPLATES = [
-  { name: 'Push (pecs, épaules, triceps)', desc: 'Développé couché, incliné haltères, militaire, élévations latérales, extensions poulie', ex: [['Développé couché', 4, 8], ['Développé incliné haltères', 3, 10], ['Développé militaire', 3, 8], ['Élévations latérales', 3, 15], ['Extension poulie corde', 3, 12]] },
-  { name: 'Pull (dos, biceps)', desc: 'Tractions, rowing barre, tirage horizontal, face pull, curl', ex: [['Tractions', 4, 8], ['Rowing barre', 4, 8], ['Tirage horizontal', 3, 12], ['Face pull', 3, 15], ['Curl haltères', 3, 12]] },
-  { name: 'Jambes', desc: 'Squat, soulevé de terre roumain, presse, leg curl, mollets', ex: [['Squat', 4, 6], ['Soulevé de terre roumain', 3, 8], ['Presse à cuisses', 3, 12], ['Leg curl assis', 3, 12], ['Mollets debout', 4, 15]] },
-  { name: 'Full body débutant', desc: 'Squat, développé couché, rowing, militaire, gainage — idéal 3×/semaine', ex: [['Squat', 3, 8], ['Développé couché', 3, 8], ['Rowing barre', 3, 10], ['Développé militaire', 3, 10], ['Gainage', 3, 0]] }
-];
-
 // ================= ÉDITEUR DE ROUTINE =================
 export async function routineEditView(el, { go, params }) {
   await loadExercises();
@@ -581,18 +736,21 @@ export async function routineEditView(el, { go, params }) {
     const all = await api('/routines');
     const found = all.find((x) => x.id === +params[0]);
     if (!found) { el.innerHTML = '<p class="page">Routine introuvable</p>'; return; }
-    r = { name: found.name, notes: found.notes, exercises: found.exercises.map((e) => ({ exercise_id: e.exercise_id, rest: e.rest, notes: e.notes || '', sets: e.sets })) };
+    r = { name: found.name, notes: found.notes, exercises: found.exercises.map((e) => ({ exercise_id: e.exercise_id, rest: e.rest, notes: e.notes || '', superset: e.superset || null, sets: e.sets })) };
   }
   const render = () => {
+    const letters = supersetLetters(r.exercises);
     el.innerHTML = html`
       <header class="topbar"><button class="icon-btn" data-act="back" aria-label="Retour">${icon('back')}</button><h1>${isNew ? 'Nouvelle routine' : 'Modifier la routine'}</h1>
         <div class="topbar-actions"><button class="btn primary sm" data-act="save">Enregistrer</button></div></header>
       <div class="page stack">
         <input class="title-input" data-name placeholder="Nom (ex. Push, Jambes…)" value="${r.name}" maxlength="60">
         ${r.exercises.map((ex, i) => {
-          const info = exerciseById(ex.exercise_id) || { name: '?' };
-          return html`<section class="ex-card" data-i="${i}">
-            <div class="ex-head"><div class="ex-title"><b>${info.name}</b><small>${info.muscle || ''}</small></div>
+          const info = exerciseById(ex.exercise_id) || { name: '?', muscle: '' };
+          const next = r.exercises[i + 1];
+          return html`<section class="ex-card ${ex.superset ? 'ss' : ''}" data-i="${i}">
+            ${ex.superset ? html`<div class="ss-label">Superset ${letters.get(ex.superset)}</div>` : ''}
+            <div class="ex-head"><span class="ex-thumb-btn">${exThumb(info)}</span><div class="ex-title"><b>${info.name}</b><small>${info.muscle || ''}</small></div>
             <button class="icon-btn" data-act="rm" aria-label="Retirer">${icon('trash')}</button></div>
             <div class="set-head r"><span>Série</span><span>${info.type === 'time' ? 'Secondes' : 'kg (option.)'}</span><span>${info.type === 'time' ? '' : 'Reps'}</span><span></span></div>
             ${ex.sets.map((s, j) => html`<div class="set-row r" data-j="${j}">
@@ -602,7 +760,8 @@ export async function routineEditView(el, { go, params }) {
                 : html`<input class="set-in" data-f="weight" inputmode="decimal" value="${s.weight || ''}" placeholder="kg"><input class="set-in" data-f="reps" inputmode="numeric" value="${s.reps || ''}" placeholder="reps">`}
               <button class="icon-btn sm" data-act="rmset" aria-label="Supprimer la série">${icon('x')}</button></div>`)}
             <div class="row gap"><button class="add-set grow" data-act="addset">${icon('plus')} Série</button>
-            <button class="add-set" data-act="rest">${icon('timer')} ${ex.rest ? fmtClock(ex.rest) : 'Off'}</button></div>
+            <button class="add-set" data-act="rest">${icon('timer')} ${ex.rest ? fmtClock(ex.rest) : 'Off'}</button>
+            ${next ? html`<button class="add-set" data-act="ss">${ex.superset && ex.superset === next.superset ? '⇄ Défaire' : '⇄ Superset'}</button>` : ''}</div>
           </section>`;
         })}
         <button class="btn block" data-act="add">${icon('plus')} Ajouter des exercices</button>
@@ -621,12 +780,19 @@ export async function routineEditView(el, { go, params }) {
     back: () => history.back(),
     add: async () => {
       const p = await pickExercises();
-      for (const e of p) r.exercises.push({ exercise_id: e.id, rest: state.me.default_rest, notes: '', sets: [{ kind: 'N', reps: 10, weight: '' }, { kind: 'N', reps: 10, weight: '' }, { kind: 'N', reps: 10, weight: '' }] });
+      for (const e of p) r.exercises.push({ exercise_id: e.id, rest: state.me.default_rest, notes: '', superset: null, sets: [{ kind: 'N', reps: 10, weight: '' }, { kind: 'N', reps: 10, weight: '' }, { kind: 'N', reps: 10, weight: '' }] });
       render();
     },
-    rm: (b) => { r.exercises.splice(+b.closest('[data-i]').dataset.i, 1); render(); },
+    rm: (b) => { r.exercises.splice(+b.closest('[data-i]').dataset.i, 1); cleanSupersets(r); render(); },
     addset: (b) => { const ex = exOf(b); const l = ex.sets[ex.sets.length - 1] || { kind: 'N', reps: 10 }; ex.sets.push({ ...l }); render(); },
     rmset: (b) => { exOf(b).sets.splice(+b.closest('[data-j]').dataset.j, 1); render(); },
+    ss: (b) => {
+      const i = +b.closest('[data-i]').dataset.i;
+      const ex = r.exercises[i], next = r.exercises[i + 1];
+      if (ex.superset && ex.superset === next.superset) next.superset = null;
+      else { const g = ex.superset || next.superset || Math.max(0, ...r.exercises.map((x) => x.superset || 0)) + 1; ex.superset = g; next.superset = g; }
+      cleanSupersets(r); render();
+    },
     rest: async (b) => {
       const ex = exOf(b);
       const v = await actionSheet('Temps de repos', [0, 30, 45, 60, 90, 120, 180, 240].map((s) => ({ label: s ? fmtClock(s) : 'Désactivé', value: String(s) })));
@@ -645,4 +811,3 @@ export async function routineEditView(el, { go, params }) {
     }
   });
 }
-

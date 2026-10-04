@@ -141,13 +141,41 @@ export function openDb(file) {
     );
   `);
 
-  const count = db.prepare('SELECT COUNT(*) AS n FROM exercises WHERE owner_id IS NULL').get().n;
-  if (count === 0) {
-    const ins = db.prepare('INSERT INTO exercises (name, muscle, equipment, type) VALUES (?, ?, ?, ?)');
-    db.exec('BEGIN');
-    for (const e of BASE_EXERCISES) ins.run(e.name, e.muscle, e.equipment, e.type);
-    db.exec('COMMIT');
-  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS measurements (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      value REAL NOT NULL,
+      date TEXT NOT NULL,
+      UNIQUE (user_id, kind, date)
+    );
+  `);
+
+  // Migrations douces (colonnes ajoutées après la v1)
+  const addColumn = (table, col, def) => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+  };
+  addColumn('exercises', 'secondary', "TEXT NOT NULL DEFAULT '[]'");
+  addColumn('exercises', 'img', 'TEXT');
+  addColumn('exercises', 'steps', "TEXT NOT NULL DEFAULT '[]'");
+  addColumn('exercises', 'tips', "TEXT NOT NULL DEFAULT '[]'");
+  addColumn('exercises', 'aliases', "TEXT NOT NULL DEFAULT '[]'");
+  addColumn('workout_exercises', 'superset', 'INTEGER');
+
+  // Bibliothèque de base synchronisée à chaque démarrage (les id existants sont conservés)
+  const find = db.prepare('SELECT id FROM exercises WHERE owner_id IS NULL AND name = ?');
+  const upd = db.prepare('UPDATE exercises SET muscle=?, equipment=?, type=?, secondary=?, img=?, steps=?, tips=?, aliases=? WHERE id=?');
+  const ins = db.prepare('INSERT INTO exercises (name, muscle, equipment, type, secondary, img, steps, tips, aliases) VALUES (?,?,?,?,?,?,?,?,?)');
+  tx(db, () => {
+    for (const e of BASE_EXERCISES) {
+      const vals = [e.muscle, e.equipment, e.type, JSON.stringify(e.secondary), e.img, JSON.stringify(e.steps), JSON.stringify(e.tips), JSON.stringify(e.aliases)];
+      const row = find.get(e.name);
+      if (row) upd.run(...vals, row.id);
+      else ins.run(e.name, ...vals);
+    }
+  });
   return db;
 }
 

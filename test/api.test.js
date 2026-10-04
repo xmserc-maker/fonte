@@ -124,3 +124,57 @@ test('routines, classement, stats, export, suppression de compte', async () => {
   await ok('/me', carol, 'DELETE', { password: 'motdepasse' });
   assert.equal((await call('/me', carol)).status, 401);
 });
+
+test('v2 : bibliothèque illustrée, programmes, supersets, mensurations', async () => {
+  const dave = await register('dave');
+  const ex = await ok('/exercises', dave);
+  const bench2 = ex.find((e) => e.name === 'Développé couché');
+  assert.ok(bench2.img && bench2.steps.length >= 3 && bench2.tips.length && bench2.secondary.includes('Triceps'));
+  assert.ok(ex.length >= 90);
+  const programs = await ok('/programs', dave);
+  assert.ok(programs.length >= 10);
+  assert.ok(programs.every((p) => p.exercises.length >= 3));
+  const bras = programs.find((p) => p.name === 'Bras');
+  assert.equal(bras.exercises[0].superset, bras.exercises[1].superset);
+  const curl = ex.find((e) => e.name === 'Curl barre');
+  const w = await ok('/workouts', dave, 'POST', { title: 'SS', exercises: [
+    { exercise_id: bench2.id, superset: 1, sets: [{ weight: 60, reps: 10 }] },
+    { exercise_id: curl.id, superset: 1, sets: [{ weight: 30, reps: 10 }] }] });
+  assert.equal(w.exercises[0].superset, 1);
+  assert.equal(w.exercises[1].superset, 1);
+  const st = await ok('/stats', dave);
+  assert.equal(st.muscles7['Pectoraux'], 1);
+  assert.equal(st.muscles7['Triceps'], 0.5);
+  await ok('/measurements', dave, 'POST', { kind: 'Tour de bras', value: '38,5'.replace(',', '.'), date: '2026-09-01' });
+  assert.equal((await call('/measurements', dave, 'POST', { kind: 'Nez', value: 3 })).status, 400);
+  const m = await ok('/measurements', dave);
+  assert.equal(m.rows[0].value, 38.5);
+});
+
+test('import CSV Strong et Hevy (avec dédoublonnage)', async () => {
+  const erin = await register('erin');
+  const strong = 'Date,Workout Name,Duration,Exercise Name,Set Order,Weight,Reps,Distance,Seconds,Notes,Workout Notes,RPE\n'
+    + '2025-03-01 18:00:00,"Push, lourd",1h 5m,Bench Press (Barbell),1,100,5,0,0,,,8\n'
+    + '2025-03-01 18:00:00,"Push, lourd",1h 5m,Bench Press (Barbell),2,100,5,0,0,,,\n'
+    + '2025-03-01 18:00:00,"Push, lourd",1h 5m,Zercher Lunge Machin,1,40,8,0,0,,,\n'
+    + '2025-03-03 18:00:00,Legs,50m,Squat (Barbell),W,60,8,0,0,,,\n'
+    + '2025-03-03 18:00:00,Legs,50m,Squat (Barbell),1,120,5,0,0,,,\n';
+  const r = await ok('/import', erin, 'POST', { csv: strong, unit: 'lb' });
+  assert.deepEqual([r.format, r.imported, r.created], ['Strong', 2, 1]);
+  const again = await ok('/import', erin, 'POST', { csv: strong, unit: 'lb' });
+  assert.equal(again.skipped, 2);
+  const mine = await ok(`/users/${(await ok('/me', erin)).user.id}/workouts`, erin);
+  const push = mine.find((x) => x.title === 'Push, lourd');
+  assert.equal(push.visibility, 'private');
+  assert.equal(push.duration_s, 3900);
+  assert.equal(push.exercises[0].name, 'Développé couché');
+  assert.equal(push.exercises[0].sets[0].weight, 45.36); // 100 lb
+  const legs = mine.find((x) => x.title === 'Legs');
+  assert.equal(legs.exercises[0].sets[0].kind, 'W');
+  const hevy = '"title","start_time","end_time","description","exercise_title","superset_id","exercise_notes","set_index","set_type","weight_kg","reps","distance_km","duration_seconds","rpe"\n'
+    + '"Pull","12 Mar 2025, 18:02","12 Mar 2025, 19:10","","Pull Up","","","0","normal","","10","","",""\n'
+    + '"Pull","12 Mar 2025, 18:02","12 Mar 2025, 19:10","","Plank","","","0","normal","","","","60",""\n';
+  const h = await ok('/import', erin, 'POST', { csv: hevy, visibility: 'public' });
+  assert.deepEqual([h.format, h.imported, h.created], ['Hevy', 1, 0]);
+  assert.equal((await call('/import', erin, 'POST', { csv: 'a,b\n1,2' })).status, 400);
+});

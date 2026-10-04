@@ -2,13 +2,15 @@ import { html, $, $$, delegate, icon, fmtDuration, fmtVolume, fmtNum, fmtSet, fm
 import { api, state } from './api.js';
 import { topbar, loading, emptyState, toast, toastError, confirmBox, promptBox } from './ui.js';
 import { lineChart, barChart, hBars, heatmap, ring } from './charts.js';
+import { bodyMap } from './body.js';
+import { exerciseDetails } from './exinfo.js';
 
 // ================= PROGRÈS =================
 export async function progressView(el, { go, query }) {
   let tab = query.get('tab') || store.get('progressTab', 'summary');
   el.innerHTML = html`${topbar('Progrès', { actions: html`<a class="icon-btn" href="#/tools" aria-label="Outils">${icon('tool')}</a>` })}
     <div class="tabs">
-      ${[['summary', 'Résumé'], ['records', 'Records'], ['history', 'Historique'], ['body', 'Poids']].map(([k, l]) => html`<button class="tab ${tab === k ? 'on' : ''}" data-act="tab" data-t="${k}">${l}</button>`)}
+      ${[['summary', 'Résumé'], ['records', 'Records'], ['history', 'Historique'], ['body', 'Corps']].map(([k, l]) => html`<button class="tab ${tab === k ? 'on' : ''}" data-act="tab" data-t="${k}">${l}</button>`)}
     </div>
     <div class="page" data-body>${loading()}</div>`.s;
   const body = $('[data-body]', el);
@@ -56,11 +58,20 @@ async function summary(body) {
       ${barChart(s.weeks.map((w, i) => ({ label: i % 3 === 2 || i === 11 ? new Date(w.start).toLocaleDateString('fr-FR', { day: 'numeric', month: 'numeric' }) : '', value: w.volume, highlight: i === 11 })), { fmt: fmtVolume })}</div>
     <div class="card"><h3 class="small-title">Séances / semaine</h3>
       ${barChart(s.weeks.map((w, i) => ({ label: i % 3 === 2 || i === 11 ? new Date(w.start).toLocaleDateString('fr-FR', { day: 'numeric', month: 'numeric' }) : '', value: w.count, highlight: true })), { height: 110 })}</div>
+    <div class="card"><h3 class="small-title">Muscles travaillés ces 7 derniers jours</h3>
+      ${bodyMap(heatLevels(s.muscles7), { label: 'Muscles travaillés sur 7 jours' })}
+      <div class="heat-legend"><span><i class="bm-sw l0"></i>Repos</span><span><i class="bm-sw l1"></i>1-5 séries</span><span><i class="bm-sw l2"></i>6-11</span><span><i class="bm-sw l3"></i>12+</span></div>
+      ${restMuscles(s.muscles7).length ? html`<p class="muted small">Pas travaillés cette semaine : ${restMuscles(s.muscles7).join(', ')}.</p>` : html`<p class="muted small">Tous les groupes ont été travaillés cette semaine 💪</p>`}
+    </div>
     <div class="card"><h3 class="small-title">Séries par muscle (30 jours)</h3>${hBars(s.muscles.map((m) => ({ label: m.muscle, value: m.sets })))}
       ${s.muscles.length ? html`<p class="muted small">Repère courant : 10 à 20 séries par muscle et par semaine pour progresser.</p>` : ''}</div>
     <div class="card"><h3 class="small-title">Régularité</h3>${heatmap(s.days)}</div>
   </div>`.s;
 }
+
+const MAIN_MUSCLES = ['Pectoraux', 'Dos', 'Épaules', 'Biceps', 'Triceps', 'Quadriceps', 'Ischios', 'Fessiers', 'Mollets', 'Abdos'];
+const heatLevels = (m7 = {}) => Object.fromEntries(Object.entries(m7).map(([k, v]) => [k, v >= 12 ? 3 : v >= 6 ? 2 : v > 0 ? 1 : 0]));
+const restMuscles = (m7 = {}) => MAIN_MUSCLES.filter((m) => !(m7[m] > 0));
 
 async function records(body) {
   const rows = await api('/records');
@@ -134,22 +145,41 @@ export async function exportCsv() {
 }
 
 async function bodyTab(body) {
+  let kind = store.get('measureKind', 'Tour de bras');
+  const today = new Date().toISOString().slice(0, 10);
   const draw = async () => {
-    const rows = await api('/bodyweight');
+    const [rows, ms] = await Promise.all([api('/bodyweight'), api('/measurements')]);
     const last = rows[rows.length - 1];
     const first = rows[0];
+    const mrows = ms.rows.filter((r) => r.kind === kind);
+    const unit = kind === 'Masse grasse' ? ' %' : ' cm';
+    const lastOf = (k) => { const l = ms.rows.filter((r) => r.kind === k); return l[l.length - 1]; };
     body.innerHTML = html`<div class="stack">
+      <h3 class="section-title">Poids de corps</h3>
       <form class="card row gap" data-bw>
         <label class="field grow"><span>Poids du jour (kg)</span><input class="input lg-input" name="weight" inputmode="decimal" placeholder="${last ? fmtNum(last.weight) : '75'}" required></label>
-        <label class="field"><span>Date</span><input class="input" type="date" name="date" value="${new Date().toISOString().slice(0, 10)}" max="${new Date().toISOString().slice(0, 10)}"></label>
+        <label class="field"><span>Date</span><input class="input" type="date" name="date" value="${today}" max="${today}"></label>
         <button class="btn primary self-end">OK</button>
       </form>
       ${rows.length ? html`<div class="card">
-        <div class="row"><h3 class="small-title grow">Évolution</h3>${rows.length > 1 ? html`<span class="trend ${last.weight - first.weight <= 0 ? 'down' : 'up'} neutral">${last.weight - first.weight > 0 ? '+' : ''}${fmtNum(last.weight - first.weight)} kg</span>` : ''}</div>
-        ${lineChart(rows.map((r) => ({ x: new Date(r.date).getTime(), y: r.weight })), { unit: ' kg' })}</div>
+        <div class="row"><h3 class="small-title grow">Évolution du poids</h3>${rows.length > 1 ? html`<span class="trend neutral">${last.weight - first.weight > 0 ? '+' : ''}${fmtNum(last.weight - first.weight)} kg</span>` : ''}</div>
+        ${lineChart(rows.map((r) => ({ x: new Date(r.date).getTime(), y: r.weight })), { unit: ' kg' })}
+        <details class="mini-hist"><summary>${rows.length} pesée${rows.length > 1 ? 's' : ''}</summary>
         <div class="list">${rows.slice().reverse().slice(0, 60).map((r) => html`<div class="hist-row"><span class="grow"><b>${fmtNum(r.weight)} kg</b><small>${fmtDate(new Date(r.date).getTime(), { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' })}</small></span>
-          <button class="icon-btn sm" data-act="del" data-id="${r.id}" aria-label="Supprimer">${icon('trash')}</button></div>`)}</div>`
+          <button class="icon-btn sm" data-act="del" data-id="${r.id}" aria-label="Supprimer">${icon('trash')}</button></div>`)}</div></details></div>`
         : html`<p class="muted small">Note ton poids régulièrement (idéalement le matin à jeun) pour suivre ta prise de masse ou ta sèche.</p>`}
+
+      <h3 class="section-title">Mensurations</h3>
+      <div class="chips scroll-x">${ms.kinds.map((k) => html`<button class="chip ${k === kind ? 'on' : ''}" data-act="kind" data-k="${k}">${k}${lastOf(k) ? html` · ${fmtNum(lastOf(k).value)}` : ''}</button>`)}</div>
+      <form class="card row gap" data-ms>
+        <label class="field grow"><span>${kind} (${unit.trim()})</span><input class="input lg-input" name="value" inputmode="decimal" placeholder="${mrows.length ? fmtNum(mrows[mrows.length - 1].value) : ''}" required></label>
+        <label class="field"><span>Date</span><input class="input" type="date" name="date" value="${today}" max="${today}"></label>
+        <button class="btn primary self-end">OK</button>
+      </form>
+      ${mrows.length ? html`<div class="card">${lineChart(mrows.map((r) => ({ x: new Date(r.date).getTime(), y: r.value })), { unit })}
+        <details class="mini-hist"><summary>${mrows.length} mesure${mrows.length > 1 ? 's' : ''}</summary><div class="list">${mrows.slice().reverse().map((r) => html`<div class="hist-row"><span class="grow"><b>${fmtNum(r.value)}${unit}</b><small>${fmtDate(new Date(r.date).getTime(), { day: 'numeric', month: 'long', year: 'numeric' })}</small></span>
+          <button class="icon-btn sm" data-act="delm" data-id="${r.id}" aria-label="Supprimer">${icon('trash')}</button></div>`)}</div></details></div>`
+        : html`<p class="muted small">Mesure toujours au même endroit, muscle relâché, une fois par mois.</p>`}
     </div>`.s;
     $('[data-bw]', body).addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -157,9 +187,19 @@ async function bodyTab(body) {
       try { await api('/bodyweight', { method: 'POST', body: { weight: String(f.get('weight')).replace(',', '.'), date: f.get('date') } }); toast('Poids enregistré'); draw(); }
       catch (err) { toastError(err); }
     });
+    $('[data-ms]', body).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      try { await api('/measurements', { method: 'POST', body: { kind, value: String(f.get('value')).replace(',', '.'), date: f.get('date') } }); toast('Mesure enregistrée'); draw(); }
+      catch (err) { toastError(err); }
+    });
   };
   await draw();
-  delegate(body, { del: async (b) => { await api(`/bodyweight/${b.dataset.id}`, { method: 'DELETE' }); draw(); } });
+  delegate(body, {
+    del: async (b) => { await api(`/bodyweight/${b.dataset.id}`, { method: 'DELETE' }); draw(); },
+    delm: async (b) => { await api(`/measurements/${b.dataset.id}`, { method: 'DELETE' }); draw(); },
+    kind: (b) => { kind = b.dataset.k; store.set('measureKind', kind); draw(); }
+  });
 }
 
 // ================= FICHE EXERCICE =================
@@ -180,6 +220,7 @@ export async function exerciseView(el, { params, query }) {
     el.innerHTML = html`${topbar(e.name, { back: true })}
       <div class="page stack">
         <p class="muted">${e.muscle} · ${e.equipment}${user ? ' · historique de l’athlète' : ''}</p>
+        <details class="card how" ${d.sessions.length ? '' : 'open'}><summary>${icon('note', 'xs')} Comment faire ?</summary><div class="stack">${exerciseDetails(e)}</div></details>
         ${d.sessions.length ? html`
           <div class="stat-grid">
             ${isTime ? html`<div class="card"><small>Durée max</small><b>${fmtSeconds(d.records.seconds)}</b></div>`

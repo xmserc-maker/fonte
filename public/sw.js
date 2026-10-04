@@ -1,10 +1,10 @@
 // Service worker : l'app s'ouvre même sans réseau (pratique dans les salles en sous-sol).
 // Coquille de l'app en cache ; l'API passe toujours par le réseau.
-const VERSION = 'fonte-v1';
+const VERSION = 'fonte-v2';
 const SHELL = [
   '/', '/index.html', '/manifest.webmanifest', '/css/app.css',
   '/js/main.js', '/js/util.js', '/js/api.js', '/js/ui.js', '/js/charts.js', '/js/cards.js', '/js/workout.js',
-  '/js/views-social.js', '/js/views-progress.js', '/js/views-chat.js', '/js/views-account.js',
+  '/js/views-social.js', '/js/views-progress.js', '/js/views-chat.js', '/js/views-account.js', '/js/body.js', '/js/exinfo.js',
   '/icons/icon-192.png', '/icons/apple-touch-icon.png'
 ];
 

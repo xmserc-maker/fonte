@@ -2,7 +2,8 @@ import express from 'express';
 import { join } from 'node:path';
 import { tx } from './db.js';
 import { hashPassword, verifyPassword, createSession, userFromToken, deleteSession, rateLimiter } from './auth.js';
-import { MUSCLES, EQUIPMENT } from './exercises.js';
+import { MUSCLES, EQUIPMENT, PROGRAMS } from './exercises.js';
+import { importCsv } from './importer.js';
 
 const DAY = 86400000;
 
@@ -62,7 +63,8 @@ export function createApp(db, { hub, staticDir, rateLimit = true } = {}) {
     res.setHeader('Referrer-Policy', 'same-origin');
     next();
   });
-  app.use(express.json({ limit: '1mb' }));
+  const jsonSmall = express.json({ limit: '1mb' }), jsonLarge = express.json({ limit: '15mb' });
+  app.use((req, res, next) => (req.path === '/api/import' ? jsonLarge : jsonSmall)(req, res, next));
 
   const authLimit = rateLimit ? rateLimiter({ windowMs: 10 * 60 * 1000, max: 30 }) : () => true;
   // par compte (pas par IP : toute une salle de sport peut partager la même IP wifi)
@@ -162,12 +164,13 @@ export function createApp(db, { hub, staticDir, rateLimit = true } = {}) {
   });
 
   // ---------- EXERCICES ----------
+  const exRow = (e) => e && ({ ...e, secondary: JSON.parse(e.secondary || '[]'), steps: JSON.parse(e.steps || '[]'), tips: JSON.parse(e.tips || '[]'), aliases: undefined });
   api.get('/exercises', needAuth, (req, res) => {
     const rows = db.prepare(`
       SELECT e.*, (SELECT COUNT(*) FROM workout_exercises we JOIN workouts w ON w.id = we.workout_id
                     WHERE we.exercise_id = e.id AND w.user_id = ?) AS uses
       FROM exercises e WHERE e.owner_id IS NULL OR e.owner_id = ? ORDER BY e.name`).all(req.user.id, req.user.id);
-    res.json(rows);
+    res.json(rows.map(exRow));
   });
 
   api.post('/exercises', needAuth, (req, res) => {
@@ -177,7 +180,7 @@ export function createApp(db, { hub, staticDir, rateLimit = true } = {}) {
     const type = ['weight', 'bodyweight', 'time'].includes(req.body.type) ? req.body.type : 'weight';
     const r = db.prepare('INSERT INTO exercises (name, muscle, equipment, type, owner_id) VALUES (?,?,?,?,?)')
       .run(name, muscle, equipment, type, req.user.id);
-    res.json(db.prepare('SELECT *, 0 AS uses FROM exercises WHERE id=?').get(Number(r.lastInsertRowid)));
+    res.json(exRow(db.prepare('SELECT *, 0 AS uses FROM exercises WHERE id=?').get(Number(r.lastInsertRowid))));
   });
 
   const exerciseVisible = (id, userId) => {
@@ -235,7 +238,7 @@ export function createApp(db, { hub, staticDir, rateLimit = true } = {}) {
       reps: Math.max(acc.reps, s.best_reps),
       seconds: Math.max(acc.seconds, s.best_seconds)
     }), { weight: 0, e1rm: 0, volume: 0, reps: 0, seconds: 0 });
-    res.json({ exercise: e, sessions, records });
+    res.json({ exercise: exRow(e), sessions, records });
   });
 
   // ---------- SÉANCES ----------
@@ -283,7 +286,8 @@ export function createApp(db, { hub, staticDir, rateLimit = true } = {}) {
         seconds: int(s.seconds, 0, 86400),
         rpe: s.rpe === null || s.rpe === undefined || s.rpe === '' ? null : num(s.rpe, 1, 10, null)
       })).filter((s) => s.reps > 0 || s.seconds > 0);
-      if (sets.length) clean.push({ exercise_id, notes: str(ex.notes, 300), sets });
+      const superset = ex.superset ? int(ex.superset, 1, 40, null) : null;
+      if (sets.length) clean.push({ exercise_id, notes: str(ex.notes, 300), superset, sets });
     }
     if (!clean.length) bad('La séance ne contient aucune série validée');
     const started_at = int(body.started_at, 0, Date.now() + DAY, Date.now());
@@ -301,11 +305,11 @@ export function createApp(db, { hub, staticDir, rateLimit = true } = {}) {
 
   function writeWorkoutContent(workoutId, exercises) {
     db.prepare('DELETE FROM workout_exercises WHERE workout_id=?').run(workoutId);
-    const insWe = db.prepare('INSERT INTO workout_exercises (workout_id, exercise_id, position, notes) VALUES (?,?,?,?)');
+    const insWe = db.prepare('INSERT INTO workout_exercises (workout_id, exercise_id, position, notes, superset) VALUES (?,?,?,?,?)');
     const insSet = db.prepare('INSERT INTO sets (we_id, position, kind, weight, reps, seconds, rpe) VALUES (?,?,?,?,?,?,?)');
     let volume = 0, sets_count = 0;
     exercises.forEach((ex, i) => {
-      const weId = Number(insWe.run(workoutId, ex.exercise_id, i, ex.notes).lastInsertRowid);
+      const weId = Number(insWe.run(workoutId, ex.exercise_id, i, ex.notes, ex.superset ?? null).lastInsertRowid);
       ex.sets.forEach((s, j) => {
         insSet.run(weId, j, s.kind, s.weight, s.reps, s.seconds, s.rpe);
         if (s.kind !== 'W') { volume += s.weight * s.reps; sets_count++; }
@@ -320,17 +324,20 @@ export function createApp(db, { hub, staticDir, rateLimit = true } = {}) {
       const existing = db.prepare('SELECT id FROM workouts WHERE client_id=? AND user_id=?').get(w.client_id, req.user.id);
       if (existing) return res.json(loadWorkouts([existing.id], req.user.id)[0]); // renvoi idempotent (file hors-ligne)
     }
-    const id = tx(db, () => {
-      const prs = computePrs(req.user.id, w.started_at, 0, w.exercises);
-      const r = db.prepare(`INSERT INTO workouts (user_id, title, notes, started_at, duration_s, prs, visibility, feeling, client_id, created_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?)`).run(req.user.id, w.title, w.notes, w.started_at, w.duration_s, JSON.stringify(prs), w.visibility, w.feeling, w.client_id, Date.now());
-      const wid = Number(r.lastInsertRowid);
-      const { volume, sets_count } = writeWorkoutContent(wid, w.exercises);
-      db.prepare('UPDATE workouts SET volume=?, sets_count=? WHERE id=?').run(volume, sets_count, wid);
-      return wid;
-    });
+    const id = tx(db, () => insertWorkout(req.user.id, w));
     res.json(loadWorkouts([id], req.user.id)[0]);
   });
+
+  // à appeler dans une transaction
+  function insertWorkout(userId, w) {
+    const prs = computePrs(userId, w.started_at, 0, w.exercises);
+    const r = db.prepare(`INSERT INTO workouts (user_id, title, notes, started_at, duration_s, prs, visibility, feeling, client_id, created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`).run(userId, w.title, w.notes, w.started_at, w.duration_s, JSON.stringify(prs), w.visibility, w.feeling, w.client_id, Date.now());
+    const wid = Number(r.lastInsertRowid);
+    const { volume, sets_count } = writeWorkoutContent(wid, w.exercises);
+    db.prepare('UPDATE workouts SET volume=?, sets_count=? WHERE id=?').run(volume, sets_count, wid);
+    return wid;
+  }
 
   api.put('/workouts/:id', needAuth, (req, res) => {
     const id = idParam(req.params.id);
@@ -369,7 +376,7 @@ export function createApp(db, { hub, staticDir, rateLimit = true } = {}) {
         (SELECT COUNT(*) FROM comments c WHERE c.workout_id = w.id) AS comments,
         EXISTS (SELECT 1 FROM likes l WHERE l.workout_id = w.id AND l.user_id = ?) AS liked
       FROM workouts w JOIN users u ON u.id = w.user_id WHERE w.id IN (${ph})`).all(viewerId, ...ids);
-    const wes = db.prepare(`SELECT we.*, e.name, e.muscle, e.type FROM workout_exercises we JOIN exercises e ON e.id = we.exercise_id
+    const wes = db.prepare(`SELECT we.*, e.name, e.muscle, e.type, e.img FROM workout_exercises we JOIN exercises e ON e.id = we.exercise_id
       WHERE we.workout_id IN (${ph}) ORDER BY we.position`).all(...ids);
     const weIds = wes.map((x) => x.id);
     const sets = weIds.length ? db.prepare(`SELECT * FROM sets WHERE we_id IN (${placeholders(weIds)}) ORDER BY position`).all(...weIds) : [];
@@ -381,7 +388,7 @@ export function createApp(db, { hub, staticDir, rateLimit = true } = {}) {
     const exByW = new Map();
     for (const we of wes) {
       if (!exByW.has(we.workout_id)) exByW.set(we.workout_id, []);
-      exByW.get(we.workout_id).push({ exercise_id: we.exercise_id, name: we.name, muscle: we.muscle, type: we.type, notes: we.notes, sets: setsByWe.get(we.id) || [] });
+      exByW.get(we.workout_id).push({ exercise_id: we.exercise_id, name: we.name, muscle: we.muscle, type: we.type, img: we.img, notes: we.notes, superset: we.superset, sets: setsByWe.get(we.id) || [] });
     }
     const byId = new Map(ws.map((w) => [w.id, {
       id: w.id, title: w.title, notes: w.notes, started_at: w.started_at, duration_s: w.duration_s, volume: w.volume,
@@ -472,6 +479,7 @@ export function createApp(db, { hub, staticDir, rateLimit = true } = {}) {
         exercise_id,
         rest: int(ex.rest, 0, 900, 90),
         notes: str(ex.notes, 300),
+        superset: ex.superset ? int(ex.superset, 1, 40, null) : null,
         sets: (Array.isArray(ex.sets) ? ex.sets.slice(0, 30) : []).map((s) => ({
           kind: ['N', 'W', 'D', 'F'].includes(s.kind) ? s.kind : 'N',
           weight: num(s.weight, 0, 2000), reps: int(s.reps, 0, 1000), seconds: int(s.seconds, 0, 86400)
@@ -484,11 +492,14 @@ export function createApp(db, { hub, staticDir, rateLimit = true } = {}) {
 
   api.get('/routines', needAuth, (req, res) => {
     const rows = db.prepare('SELECT * FROM routines WHERE user_id=? ORDER BY updated_at DESC').all(req.user.id);
-    const names = new Map(db.prepare('SELECT id, name, muscle, type FROM exercises WHERE owner_id IS NULL OR owner_id=?').all(req.user.id).map((e) => [e.id, e]));
+    const names = new Map(db.prepare('SELECT id, name, muscle, type, img FROM exercises WHERE owner_id IS NULL OR owner_id=?').all(req.user.id).map((e) => [e.id, e]));
     res.json(rows.map((r) => {
       const data = JSON.parse(r.data);
       return { id: r.id, name: r.name, notes: r.notes, updated_at: r.updated_at,
-        exercises: data.map((ex) => ({ ...ex, name: names.get(ex.exercise_id)?.name || '?', muscle: names.get(ex.exercise_id)?.muscle, type: names.get(ex.exercise_id)?.type })) };
+        exercises: data.filter((ex) => names.has(ex.exercise_id)).map((ex) => {
+          const e = names.get(ex.exercise_id);
+          return { ...ex, name: e.name, muscle: e.muscle, type: e.type, img: e.img };
+        }) };
     }));
   });
 
@@ -523,7 +534,7 @@ export function createApp(db, { hub, staticDir, rateLimit = true } = {}) {
     const data = full.exercises.filter((ex) => {
       const e = db.prepare('SELECT owner_id FROM exercises WHERE id=?').get(ex.exercise_id);
       return !e.owner_id || e.owner_id === req.user.id;
-    }).map((ex) => ({ exercise_id: ex.exercise_id, rest: req.user.default_rest, notes: '', sets: ex.sets.map((s) => ({ kind: s.kind, weight: s.weight, reps: s.reps, seconds: s.seconds })) }));
+    }).map((ex) => ({ exercise_id: ex.exercise_id, rest: req.user.default_rest, notes: '', superset: ex.superset || null, sets: ex.sets.map((s) => ({ kind: s.kind, weight: s.weight, reps: s.reps, seconds: s.seconds })) }));
     if (!data.length) bad('Rien à copier');
     const name = str(req.body?.name, 60) || (w.user_id === req.user.id ? full.title : `${full.title} (${full.user.display_name})`).slice(0, 60);
     const ins = db.prepare('INSERT INTO routines (user_id, name, notes, data, updated_at) VALUES (?,?,?,?,?)').run(req.user.id, name, '', JSON.stringify(data), Date.now());
@@ -554,7 +565,16 @@ export function createApp(db, { hub, staticDir, rateLimit = true } = {}) {
     let cursor = ws0;
     if (!weeksWith.has(cursor)) cursor -= 7 * DAY; // la semaine en cours n'est pas encore « ratée »
     while (weeksWith.has(cursor)) { streak++; cursor -= 7 * DAY; }
-    return { weeks, totals, muscles, days, streak, this_week: weeks[weeks.length - 1].count };
+    // Carte du corps : séries des 7 derniers jours (muscle principal = 1, secondaire = 0,5)
+    const recentEx = db.prepare(`SELECT e.muscle, e.secondary, COUNT(*) AS n FROM sets s JOIN workout_exercises we ON we.id = s.we_id
+      JOIN exercises e ON e.id = we.exercise_id JOIN workouts w ON w.id = we.workout_id
+      WHERE w.user_id=? AND w.started_at >= ? AND s.kind != 'W' ${vis.replace('visibility', 'w.visibility')} GROUP BY e.id`).all(uid, now - 7 * DAY);
+    const muscles7 = {};
+    for (const r of recentEx) {
+      muscles7[r.muscle] = (muscles7[r.muscle] || 0) + r.n;
+      for (const m of JSON.parse(r.secondary || '[]')) muscles7[m] = (muscles7[m] || 0) + r.n / 2;
+    }
+    return { weeks, totals, muscles, muscles7, days, streak, this_week: weeks[weeks.length - 1].count };
   }
 
   api.get('/stats', needAuth, (req, res) => {
@@ -591,6 +611,82 @@ export function createApp(db, { hub, staticDir, rateLimit = true } = {}) {
     db.prepare('INSERT INTO bodyweights (user_id, weight, date) VALUES (?,?,?) ON CONFLICT(user_id, date) DO UPDATE SET weight=excluded.weight').run(req.user.id, weight, date);
     res.json({ ok: true });
   });
+  // ---------- MENSURATIONS ----------
+  const MEASURES = ['Tour de bras', 'Poitrine', 'Taille', 'Hanches', 'Cuisse', 'Mollet', 'Cou', 'Masse grasse'];
+  api.get('/measurements', needAuth, (req, res) => {
+    res.json({ kinds: MEASURES, rows: db.prepare('SELECT id, kind, value, date FROM measurements WHERE user_id=? ORDER BY date').all(req.user.id) });
+  });
+  api.post('/measurements', needAuth, (req, res) => {
+    const kind = MEASURES.includes(req.body.kind) ? req.body.kind : bad('Mesure inconnue');
+    const value = num(req.body.value, 1, 300, NaN);
+    if (!Number.isFinite(value)) bad('Valeur invalide');
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(req.body.date) ? req.body.date : new Date().toISOString().slice(0, 10);
+    db.prepare('INSERT INTO measurements (user_id, kind, value, date) VALUES (?,?,?,?) ON CONFLICT(user_id, kind, date) DO UPDATE SET value=excluded.value').run(req.user.id, kind, value, date);
+    res.json({ ok: true });
+  });
+  api.delete('/measurements/:id', needAuth, (req, res) => {
+    db.prepare('DELETE FROM measurements WHERE id=? AND user_id=?').run(idParam(req.params.id), req.user.id);
+    res.json({ ok: true });
+  });
+
+  // ---------- PROGRAMMES PRÊTS À L'EMPLOI ----------
+  api.get('/programs', needAuth, (req, res) => {
+    const byName = new Map(db.prepare('SELECT id, name, muscle, type, img FROM exercises WHERE owner_id IS NULL').all().map((e) => [e.name, e]));
+    res.json(PROGRAMS.map((p, i) => ({
+      id: i, name: p.name, level: p.level, desc: p.desc,
+      exercises: p.ex.filter(([n]) => byName.has(n)).map(([n, sets, reps], j) => {
+        const e = byName.get(n);
+        return { exercise_id: e.id, name: e.name, muscle: e.muscle, type: e.type, img: e.img, rest: req.user.default_rest,
+          superset: p.supersets ? Math.floor(j / 2) + 1 : null,
+          sets: Array.from({ length: sets }, () => ({ kind: 'N', reps, weight: 0, seconds: e.type === 'time' ? 45 : 0 })) };
+      })
+    })));
+  });
+
+  // ---------- IMPORT (Strong, Hevy, export Fonte) ----------
+  api.post('/import', needAuth, (req, res) => {
+    const text = typeof req.body.csv === 'string' ? req.body.csv : bad('Fichier vide');
+    const unit = req.body.unit === 'lb' ? 0.45359237 : 1;
+    const visibility = ['public', 'followers', 'private'].includes(req.body.visibility) ? req.body.visibility : 'private';
+    let result;
+    try { result = importCsv(text, unit); } catch (e) { bad(e.message); }
+    if (result.workouts.length > 5000) bad('Fichier trop volumineux (5000 séances max)');
+    const me = req.user.id;
+    // correspondance des noms d'exercices : français, alias anglais, sinon exercice perso créé
+    const all = db.prepare('SELECT id, name, aliases FROM exercises WHERE owner_id IS NULL OR owner_id=?').all(me);
+    const norm = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const index = new Map();
+    for (const e of all) {
+      index.set(norm(e.name), e.id);
+      for (const a of JSON.parse(e.aliases || '[]')) if (!index.has(norm(a))) index.set(norm(a), e.id);
+    }
+    let created = 0, imported = 0, skipped = 0;
+    tx(db, () => {
+      const exId = (name, type) => {
+        const k = norm(name);
+        if (index.has(k)) return index.get(k);
+        const id = Number(db.prepare('INSERT INTO exercises (name, muscle, equipment, type, owner_id) VALUES (?,?,?,?,?)')
+          .run(String(name).slice(0, 60), 'Corps entier', 'Autre', type, me).lastInsertRowid);
+        index.set(k, id); created++;
+        return id;
+      };
+      for (const w of result.workouts) {
+        const client_id = `import:${w.started_at}:${norm(w.title).slice(0, 30)}`;
+        if (db.prepare('SELECT 1 FROM workouts WHERE user_id=? AND (client_id=? OR started_at=?)').get(me, client_id, w.started_at)) { skipped++; continue; }
+        const exercises = w.exercises.map((ex) => ({
+          exercise_id: exId(ex.name, ex.sets.every((s) => !s.reps && s.seconds) ? 'time' : 'weight'),
+          notes: ex.notes.slice(0, 300), superset: null,
+          sets: ex.sets.slice(0, 50)
+        })).filter((ex) => ex.sets.length);
+        if (!exercises.length) continue;
+        insertWorkout(me, { title: w.title.slice(0, 80) || 'Séance', notes: w.notes.slice(0, 2000), started_at: w.started_at, duration_s: w.duration_s,
+          visibility, feeling: null, client_id, exercises });
+        imported++;
+      }
+    });
+    res.json({ format: result.format, imported, skipped, created });
+  });
+
   api.delete('/bodyweight/:id', needAuth, (req, res) => {
     db.prepare('DELETE FROM bodyweights WHERE id=? AND user_id=?').run(idParam(req.params.id), req.user.id);
     res.json({ ok: true });

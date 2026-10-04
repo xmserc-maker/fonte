@@ -1,5 +1,7 @@
 import { html, raw, $, $$, delegate, icon, debounce } from './util.js';
 import { api, state, loadExercises } from './api.js';
+import { bodyMap, sideOf } from './body.js';
+import { exThumb, exerciseSheet, favs } from './exinfo.js';
 
 // ---------- Toast ----------
 export function toast(msg, kind = '') {
@@ -82,66 +84,107 @@ export function promptBox(title, { value = '', placeholder = '', type = 'text', 
 }
 
 // ---------- Sélecteur d'exercices (multi-sélection) ----------
+// Accueil : favoris, plus fréquents, puis grille des groupes musculaires.
+// Un groupe ouvert : liste avec photos, filtre matériel, fiche détaillée (i).
+const normTxt = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
 export async function pickExercises({ multi = true, title = 'Ajouter des exercices' } = {}) {
   const all = await loadExercises();
   return new Promise((resolve) => {
     const selected = [];
-    let muscle = '', q = '', resolved = false;
+    let muscle = '', equip = '', q = '', resolved = false;
     const finish = (v) => { if (!resolved) { resolved = true; resolve(v); } };
     sheet(title, html`
       <div class="picker">
-        <div class="search-box">${icon('search')}<input class="input" type="search" placeholder="Rechercher un exercice" data-q autocomplete="off"></div>
-        <div class="chips scroll-x" data-chips>
-          <button class="chip on" data-act="muscle" data-m="">Tous</button>
-          ${state.muscles.map((m) => html`<button class="chip" data-act="muscle" data-m="${m}">${m}</button>`)}
-        </div>
+        <div class="search-box">${icon('search')}<input class="input" type="search" placeholder="Rechercher (ex. couché, curl, squat…)" data-q autocomplete="off"></div>
         <div class="ex-list" data-list></div>
         <div class="picker-foot">
           <button class="btn ghost" data-act="create">${icon('plus')} Créer</button>
-          ${multi ? html`<button class="btn primary grow" data-act="done" disabled>Ajouter</button>` : ''}
+          ${multi ? html`<button class="btn primary grow" data-act="done" disabled>Choisis des exercices</button>` : ''}
         </div>
       </div>`,
     (el, close) => {
       const list = $('[data-list]', el);
-      const renderList = () => {
-        const norm = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
-        const nq = norm(q);
-        let items = all.filter((e) => (!muscle || e.muscle === muscle) && (!nq || norm(e.name).includes(nq) || norm(e.equipment).includes(nq)));
-        items = items.sort((a, b) => (b.uses - a.uses) || a.name.localeCompare(b.name, 'fr'));
-        const recent = !q && !muscle ? items.filter((e) => e.uses > 0).slice(0, 8) : [];
-        const rest = recent.length ? items.filter((e) => !recent.includes(e)).sort((a, b) => a.name.localeCompare(b.name, 'fr')) : items;
-        const row = (e) => html`<button class="ex-row ${selected.includes(e.id) ? 'sel' : ''}" data-act="toggle" data-id="${e.id}">
-            <span class="ex-badge m-${e.muscle.slice(0, 3)}">${e.name[0]}</span>
-            <span class="grow"><b>${e.name}</b><small>${e.muscle} · ${e.equipment}${e.owner_id ? ' · perso' : ''}</small></span>
-            ${e.uses ? html`<small class="muted">${e.uses}×</small>` : ''}
-            <span class="tick">${icon('check')}</span></button>`;
-        list.innerHTML = html`${recent.length ? html`<div class="list-label">Récents</div>${recent.map(row)}<div class="list-label">Tous les exercices</div>` : ''}
-          ${rest.map(row)}${!items.length ? html`<div class="empty small">Aucun résultat. Crée-le avec le bouton « Créer ».</div>` : ''}`.s;
+      const updateBtn = () => {
         const btn = $('[data-act=done]', el);
-        if (btn) { btn.disabled = !selected.length; btn.textContent = selected.length ? `Ajouter (${selected.length})` : 'Ajouter'; }
+        if (btn) { btn.disabled = !selected.length; btn.textContent = selected.length ? `Ajouter ${selected.length} exercice${selected.length > 1 ? 's' : ''}` : 'Choisis des exercices'; }
       };
-      renderList();
-      $('[data-q]', el).addEventListener('input', debounce((e) => { q = e.target.value.trim(); renderList(); }, 120));
+      const row = (e) => html`<div class="ex-row ${selected.includes(e.id) ? 'sel' : ''}" data-act="toggle" data-id="${e.id}" role="button" tabindex="0">
+          ${exThumb(e)}
+          <span class="grow"><b>${favs.has(e.id) ? '★ ' : ''}${e.name}</b><small>${e.equipment}${e.uses ? ` · fait ${e.uses}×` : ''}${e.owner_id ? ' · perso' : ''}</small></span>
+          <button class="info-btn" data-act="info" data-id="${e.id}" aria-label="Voir la fiche de ${e.name}">i</button>
+          <span class="tick">${icon('check')}</span></div>`;
+      const card = (e) => html`<button class="ex-card-mini ${selected.includes(e.id) ? 'sel' : ''}" data-act="toggle" data-id="${e.id}">
+          ${exThumb(e, 'lg')}<span class="mini-name">${e.name}</span><span class="tick sm">${icon('check')}</span></button>`;
+      const byName = (a, b) => a.name.localeCompare(b.name, 'fr');
+
+      const render = () => {
+        const nq = normTxt(q);
+        if (nq) {
+          const words = nq.split(/\s+/);
+          const items = all.filter((e) => words.every((w) => normTxt(`${e.name} ${e.muscle} ${e.equipment}`).includes(w)))
+            .sort((a, b) => (b.uses - a.uses) || byName(a, b));
+          list.innerHTML = html`<div class="list-label">${items.length} résultat${items.length > 1 ? 's' : ''}</div>${items.map(row)}
+            ${!items.length ? html`<div class="empty small"><p>Aucun exercice trouvé.</p><button class="btn" data-act="create">${icon('plus')} Créer « ${q} »</button></div>` : ''}`.s;
+        } else if (muscle) {
+          const inMuscle = all.filter((e) => e.muscle === muscle);
+          const equips = [...new Set(inMuscle.map((e) => e.equipment))];
+          const items = inMuscle.filter((e) => !equip || e.equipment === equip)
+            .sort((a, b) => (favs.has(b.id) - favs.has(a.id)) || (b.uses - a.uses) || byName(a, b));
+          const alsoWorks = all.filter((e) => e.muscle !== muscle && (e.secondary || []).includes(muscle)).sort(byName);
+          list.innerHTML = html`
+            <button class="link back-link" data-act="home">${icon('back')} Tous les muscles</button>
+            <div class="muscle-head">${bodyMap({ [muscle]: 3 }, { compact: true, side: sideOf(muscle) })}<div><h3>${muscle}</h3><small class="muted">${inMuscle.length} exercices · touche « i » pour la fiche</small></div></div>
+            ${equips.length > 1 ? html`<div class="chips scroll-x"><button class="chip ${equip ? '' : 'on'}" data-act="equip" data-v="">Tout</button>
+              ${equips.map((x) => html`<button class="chip ${equip === x ? 'on' : ''}" data-act="equip" data-v="${x}">${x}</button>`)}</div>` : ''}
+            ${items.map(row)}
+            ${alsoWorks.length && !equip ? html`<div class="list-label">Travaillent aussi : ${muscle}</div>${alsoWorks.slice(0, 12).map(row)}` : ''}`.s;
+        } else {
+          const recent = all.filter((e) => e.uses > 0).sort((a, b) => b.uses - a.uses).slice(0, 10);
+          const fav = all.filter((e) => favs.has(e.id));
+          const counts = Object.fromEntries(state.muscles.map((m) => [m, all.filter((e) => e.muscle === m).length]));
+          list.innerHTML = html`
+            ${fav.length ? html`<div class="list-label">★ Favoris</div><div class="mini-row">${fav.map(card)}</div>` : ''}
+            ${recent.length ? html`<div class="list-label">Tes plus fréquents</div><div class="mini-row">${recent.map(card)}</div>` : ''}
+            <div class="list-label">Par groupe musculaire</div>
+            <div class="muscle-grid">${state.muscles.filter((m) => counts[m]).map((m) => html`<button class="muscle-tile" data-act="muscle" data-m="${m}">
+              ${bodyMap({ [m]: 3 }, { compact: true, side: sideOf(m) })}<b>${m}</b><small>${counts[m]} exos</small></button>`)}</div>`.s;
+        }
+        updateBtn();
+      };
+      render();
+      const qInput = $('[data-q]', el);
+      qInput.addEventListener('input', debounce(() => { q = qInput.value.trim(); render(); list.scrollTop = 0; }, 100));
+      const toggle = (id) => {
+        if (!multi) { finish([all.find((e) => e.id === id)]); close(); return; }
+        const i = selected.indexOf(id);
+        if (i >= 0) selected.splice(i, 1); else selected.push(id);
+        $$(`[data-act=toggle][data-id="${id}"]`, el).forEach((x) => x.classList.toggle('sel', selected.includes(id)));
+        if (navigator.vibrate) navigator.vibrate(10);
+        updateBtn();
+      };
       delegate(el, {
-        muscle: (b) => { muscle = b.dataset.m; $$('.chip', el).forEach((c) => c.classList.toggle('on', c === b)); renderList(); },
-        toggle: (b) => {
-          const id = +b.dataset.id;
-          if (!multi) { finish([all.find((e) => e.id === id)]); close(); return; }
-          const i = selected.indexOf(id);
-          if (i >= 0) selected.splice(i, 1); else selected.push(id);
-          b.classList.toggle('sel');
-          const btn = $('[data-act=done]', el);
-          btn.disabled = !selected.length; btn.textContent = selected.length ? `Ajouter (${selected.length})` : 'Ajouter';
+        muscle: (b) => { muscle = b.dataset.m; equip = ''; render(); list.scrollTop = 0; },
+        home: () => { muscle = ''; equip = ''; render(); list.scrollTop = 0; },
+        equip: (b) => { equip = b.dataset.v; render(); },
+        toggle: (b) => toggle(+b.dataset.id),
+        info: (b, e) => {
+          e.stopPropagation();
+          const ex = all.find((x) => x.id === +b.dataset.id);
+          exerciseSheet(ex, {
+            onAdd: (x) => { if (!multi || !selected.includes(x.id)) toggle(x.id); },
+            addLabel: multi ? (selected.includes(ex.id) ? 'Déjà sélectionné ✓' : 'Sélectionner cet exercice') : 'Choisir cet exercice'
+          });
         },
         done: () => { finish(selected.map((id) => all.find((e) => e.id === id))); close(); },
         create: async () => {
-          const ex = await createExercise(q);
+          const ex = await createExercise(q, muscle);
           if (ex) {
             all.push(ex);
             if (!multi) { finish([ex]); close(); return; }
             selected.push(ex.id);
-            q = ''; $('[data-q]', el).value = '';
-            renderList();
+            q = ''; qInput.value = ''; muscle = ex.muscle;
+            render();
           }
         }
       });
@@ -149,12 +192,12 @@ export async function pickExercises({ multi = true, title = 'Ajouter des exercic
   });
 }
 
-export function createExercise(name = '') {
+export function createExercise(name = '', muscle = '') {
   return new Promise((resolve) => {
     let done = false;
     sheet('Nouvel exercice', html`<form class="stack" data-form>
       <label class="field"><span>Nom</span><input class="input" name="name" required maxlength="60" value="${name}"></label>
-      <label class="field"><span>Groupe musculaire</span><select class="input" name="muscle">${state.muscles.map((m) => html`<option>${m}</option>`)}</select></label>
+      <label class="field"><span>Groupe musculaire</span><select class="input" name="muscle">${state.muscles.map((m) => html`<option ${m === muscle ? 'selected' : ''}>${m}</option>`)}</select></label>
       <label class="field"><span>Matériel</span><select class="input" name="equipment">${state.equipment.map((m) => html`<option>${m}</option>`)}</select></label>
       <label class="field"><span>Type de mesure</span><select class="input" name="type">
         <option value="weight">Charge × répétitions</option><option value="bodyweight">Poids du corps (répétitions)</option><option value="time">Durée</option></select></label>

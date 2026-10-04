@@ -5,6 +5,7 @@ import { workoutCard, toggleLike, userRow, toggleFollow } from './cards.js';
 import { barChart, heatmap, ring } from './charts.js';
 import { active, editWorkout, prLabel } from './workout.js';
 import { shareWorkout } from './views-chat.js';
+import { exThumb } from './exinfo.js';
 
 // ================= FIL D'ACTUALITÉ =================
 export async function feedView(el, { go }) {
@@ -119,7 +120,7 @@ export async function workoutView(el, { go, params }) {
         <div class="card"><div class="meta-row"><span>${icon('calendar', 'xs')} ${fmtDate(w.started_at)} · ${new Date(w.started_at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</span>
           ${w.feeling ? html`<span>Ressenti ${FEELINGS[w.feeling - 1]}</span>` : ''}<span>${VIS_LABEL[w.visibility]}</span></div></div>
         ${w.exercises.map((e) => html`<section class="card ex-detail">
-          <a class="row" href="#/exercise/${e.exercise_id}${mine ? '' : `?user=${w.user_id}`}"><b class="grow">${e.name}</b><small class="muted">${e.muscle} ›</small></a>
+          <a class="row" href="#/exercise/${e.exercise_id}${mine ? '' : `?user=${w.user_id}`}">${exThumb(e)}<b class="grow">${e.superset ? '⇄ ' : ''}${e.name}</b><small class="muted">${e.muscle} ›</small></a>
           ${e.notes ? html`<p class="ex-note">${e.notes}</p>` : ''}
           <table class="sets-table"><thead><tr><th>Série</th><th>${e.type === 'time' ? 'Durée' : 'Charge × reps'}</th><th>1RM est.</th></tr></thead><tbody>
           ${(() => { let n = 0; return e.sets.map((s) => { if (s.kind !== 'W') n++; return html`<tr class="${s.kind === 'W' ? 'muted' : ''}">

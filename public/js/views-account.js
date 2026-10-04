@@ -78,6 +78,24 @@ export function settingsView(el, { go, logout }) {
       </div>
 
       <div class="card stack">
+        <h3>Notifications</h3>
+        <p class="small muted">Être prévenu quand le repos est terminé, même si l’app est en arrière-plan.</p>
+        <button class="btn ghost" data-act="notif" data-notif>${'Notification' in window && Notification.permission === 'granted' ? '✓ Notifications activées' : 'Activer les notifications'}</button>
+      </div>
+
+      <form class="card stack" data-import>
+        <h3>Importer mon historique</h3>
+        <p class="small muted">Tu viens de <b>Strong</b> ou <b>Hevy</b> ? Exporte tes séances en CSV depuis leurs réglages, puis choisis le fichier ici. Les exercices sont reconnus automatiquement ; ceux qu’on ne connaît pas sont créés.</p>
+        <input class="input" type="file" name="file" accept=".csv,text/csv" required>
+        <div class="row gap">
+          <label class="field grow"><span>Unité des charges (Strong)</span><select class="input" name="unit"><option value="kg">kg</option><option value="lb">livres (lb)</option></select></label>
+          <label class="field grow"><span>Visibilité</span><select class="input" name="visibility"><option value="private">Moi uniquement</option><option value="followers">Abonnés</option><option value="public">Tout le monde</option></select></label>
+        </div>
+        <button class="btn">${icon('download')} Importer</button>
+        <p class="small" data-import-result></p>
+      </form>
+
+      <div class="card stack">
         <h3>Données</h3>
         <a class="btn ghost" href="#/progress?tab=body">${icon('scale')} Suivi du poids</a>
         <a class="btn ghost" href="#/tools">${icon('tool')} Outils (1RM, disques)</a>
@@ -103,8 +121,29 @@ export function settingsView(el, { go, logout }) {
     try { await api('/me', { method: 'PATCH', body }); await loadMe(); toast('Profil enregistré'); } catch (err) { toastError(err); }
   });
 
+  $('[data-import]', el).addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const file = f.get('file');
+    const out = $('[data-import-result]', el);
+    if (!file || !file.size) return;
+    if (file.size > 14 * 1024 * 1024) { out.textContent = 'Fichier trop gros (14 Mo max).'; return; }
+    out.textContent = 'Import en cours…';
+    try {
+      const csv = await file.text();
+      const r = await api('/import', { method: 'POST', body: { csv, unit: f.get('unit'), visibility: f.get('visibility') } });
+      out.textContent = `✓ Format ${r.format} : ${r.imported} séance${r.imported > 1 ? 's' : ''} importée${r.imported > 1 ? 's' : ''}${r.skipped ? `, ${r.skipped} déjà présente${r.skipped > 1 ? 's' : ''}` : ''}${r.created ? `, ${r.created} exercice${r.created > 1 ? 's' : ''} créé${r.created > 1 ? 's' : ''}` : ''}.`;
+      toast('Import terminé');
+    } catch (err) { out.textContent = err.message; }
+  });
+
   delegate(el, {
     back: () => history.back(),
+    notif: async (b) => {
+      if (!('Notification' in window)) { toast('Ton navigateur ne gère pas les notifications. Sur iPhone, installe d’abord l’app sur l’écran d’accueil.'); return; }
+      const p = await Notification.requestPermission();
+      b.textContent = p === 'granted' ? '✓ Notifications activées' : 'Notifications refusées (à changer dans les réglages du téléphone)';
+    },
     color: (b) => {
       color = +b.dataset.c;
       el.querySelectorAll('.swatch').forEach((s) => s.classList.toggle('on', s === b));

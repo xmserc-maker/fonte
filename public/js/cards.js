@@ -1,6 +1,7 @@
 import { html, icon, avatar, timeAgo, fmtDuration, fmtVolume, fmtSet, bestSet, VIS_LABEL, FEELINGS, plural } from './util.js';
 import { api, state } from './api.js';
 import { toastError } from './ui.js';
+import { exThumb } from './exinfo.js';
 
 // Carte de séance pour le fil et les profils
 export function workoutCard(w, { full = false } = {}) {
@@ -25,7 +26,7 @@ export function workoutCard(w, { full = false } = {}) {
       <ul class="wex">${shown.map((e) => {
         const b = bestSet(e.sets, e.type);
         const pr = w.prs.find((p) => p.exercise_id === e.exercise_id);
-        return html`<li><span class="wex-n">${e.sets.filter((s) => s.kind !== 'W').length}×</span><span class="grow">${e.name}</span>
+        return html`<li>${exThumb(e, 'xs')}<span class="wex-n">${e.sets.filter((s) => s.kind !== 'W').length}×</span><span class="grow">${e.superset ? '⇄ ' : ''}${e.name}</span>
           <span class="wex-best">${pr ? '🏆 ' : ''}${fmtSet(b, e.type)}</span></li>`;
       })}
       ${!full && w.exercises.length > 4 ? html`<li class="muted">+ ${plural(w.exercises.length - 4, 'autre exercice', 'autres exercices')}</li>` : ''}</ul>
