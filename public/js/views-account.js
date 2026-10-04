@@ -17,12 +17,22 @@ export function authView(el, { onLogin }) {
         <button class="${mode === 'login' ? 'on' : ''}" data-act="mode" data-m="login">Se connecter</button></div>
       <form class="stack" data-form>
         ${mode === 'register' ? html`<label class="field"><span>Prénom</span><input class="input" name="display_name" autocomplete="given-name" maxlength="40" required></label>` : ''}
-        <label class="field"><span>Nom d'utilisateur</span><input class="input" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="24" required ${mode === 'register' ? 'pattern="[A-Za-z0-9_.]{3,24}"' : ''} placeholder="ex. leo_squat"></label>
+        <label class="field"><span>Nom d'utilisateur</span><input class="input" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="24" required placeholder="ex. leo_squat">
+          ${mode === 'register' ? html`<small class="hint">3 caractères minimum. Les espaces et accents sont convertis automatiquement.</small>` : ''}</label>
         <label class="field"><span>Mot de passe</span><input class="input" name="password" type="password" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" minlength="${mode === 'register' ? 8 : 1}" required></label>
         <p class="form-error" data-err hidden></p>
         <button class="btn primary block lg">${mode === 'register' ? 'C’est parti' : 'Se connecter'}</button>
       </form>
     </div>`.s;
+    // Pseudo nettoyé pendant la frappe : « Léo Squat » → « leo_squat »
+    const userInput = $('[name=username]', el);
+    if (mode === 'register') {
+      userInput.addEventListener('input', () => {
+        const clean = userInput.value.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+          .replace(/[\s-]+/g, '_').replace(/[^a-z0-9_.]/g, '').slice(0, 24);
+        if (clean !== userInput.value) userInput.value = clean;
+      });
+    }
     $('[data-form]', el).addEventListener('submit', async (e) => {
       e.preventDefault();
       const body = Object.fromEntries(new FormData(e.target));
