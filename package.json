@@ -1,0 +1,20 @@
+{
+  "name": "fonte",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Fonte : suivi de musculation + réseau social (le Strava de la muscu). PWA installable sur mobile.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node --no-warnings server.js",
+    "seed": "node --no-warnings scripts/seed.js",
+    "test": "node --no-warnings --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "ws": "^8.18.0"
+  }
+}
