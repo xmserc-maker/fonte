@@ -11,7 +11,7 @@ import { exThumb } from './exinfo.js';
 export async function feedView(el, { go }) {
   let mode = store.get('feedMode', 'following');
   let items = [], end = false, busy = false;
-  const badge = (n) => (n ? html`<span class="dot-badge">${n > 9 ? '9+' : n}</span>` : '');
+  const badge = (n) => (n ? html`<span class="dot-badge">${n > 9 ? '9+' : n}</span>` : html``);
   let notifCount = 0;
 
   const shell = () => {
