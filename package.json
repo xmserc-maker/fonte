@@ -2,19 +2,23 @@
   "name": "fonte",
   "version": "1.0.0",
   "private": true,
-  "description": "Fonte : suivi de musculation + réseau social (le Strava de la muscu). PWA installable sur mobile.",
+  "description": "Fonte : suivi de musculation + réseau social (le Strava de la muscu). PWA sur GitHub Pages, données sur Supabase.",
   "type": "module",
   "main": "server.js",
   "scripts": {
     "start": "node --no-warnings server.js",
-    "seed": "node --no-warnings scripts/seed.js",
-    "test": "node --no-warnings --test test/*.test.js"
+    "build:sql": "node scripts/build-sql.js",
+    "check:sql": "node scripts/check-sql.js",
+    "test": "node scripts/build-sql.js && node --no-warnings --test test/*.test.js"
   },
   "engines": {
     "node": ">=22.5.0"
   },
   "dependencies": {
-    "express": "^4.21.2",
-    "ws": "^8.18.0"
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "@supabase/supabase-js": "^2.120.0"
   }
 }

@@ -1,34 +1,42 @@
 import { html, $, delegate, icon, avatar, store } from './util.js';
-import { api, state, setToken, loadMe } from './api.js';
+import { api, state, loadMe } from './api.js';
+import { initBackend, backend, mode as backendMode } from './backend.js';
 import { topbar, toast, toastError, confirmBox, promptBox } from './ui.js';
 import { exportCsv } from './views-progress.js';
 
 // ================= CONNEXION / INSCRIPTION =================
 export function authView(el, { onLogin }) {
-  let mode = 'register';
+  let view = 'register';
   const render = () => {
     el.innerHTML = html`<div class="auth">
       <div class="auth-hero">
         <div class="logo-mark">${icon('dumbbell')}</div>
         <h1 class="logo-word xl">FONTE</h1>
-        <p>Note tes séances en quelques tapotements, suis tes progrès et partage-les avec ta team.</p>
+        <p>Note tes séances en quelques tapotements, suis tes progrès et défie tes potes.</p>
       </div>
-      <div class="seg"><button class="${mode === 'register' ? 'on' : ''}" data-act="mode" data-m="register">Créer un compte</button>
-        <button class="${mode === 'login' ? 'on' : ''}" data-act="mode" data-m="login">Se connecter</button></div>
+      ${view === 'forgot' ? '' : html`<div class="seg"><button class="${view === 'register' ? 'on' : ''}" data-act="mode" data-m="register">Créer un compte</button>
+        <button class="${view === 'login' ? 'on' : ''}" data-act="mode" data-m="login">Se connecter</button></div>`}
       <form class="stack" data-form>
-        ${mode === 'register' ? html`<label class="field"><span>Prénom</span><input class="input" name="display_name" autocomplete="given-name" maxlength="40" required></label>` : ''}
-        <label class="field"><span>Nom d'utilisateur</span><input class="input" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="24" required placeholder="ex. leo_squat">
-          ${mode === 'register' ? html`<small class="hint">3 caractères minimum. Les espaces et accents sont convertis automatiquement.</small>` : ''}</label>
-        <label class="field"><span>Mot de passe</span><input class="input" name="password" type="password" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" minlength="${mode === 'register' ? 8 : 1}" required></label>
+        ${view === 'forgot' ? html`<h3>Mot de passe oublié</h3><p class="muted small">Indique ton e-mail : tu recevras un lien pour en choisir un nouveau.</p>` : ''}
+        ${view === 'register' ? html`<label class="field"><span>Prénom</span><input class="input" name="display_name" autocomplete="given-name" maxlength="40" required></label>
+        <label class="field"><span>Nom d'utilisateur</span><input class="input" name="username" autocapitalize="none" spellcheck="false" maxlength="24" minlength="3" required placeholder="ex. leo_squat">
+          <small class="hint">Visible par les autres. Les espaces et accents sont convertis automatiquement.</small></label>` : ''}
+        <label class="field"><span>E-mail</span><input class="input" name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" maxlength="120" required></label>
+        ${view !== 'forgot' ? html`<label class="field"><span>Mot de passe</span><input class="input" name="password" type="password" autocomplete="${view === 'register' ? 'new-password' : 'current-password'}" minlength="${view === 'register' ? 8 : 1}" required>
+          ${view === 'register' ? html`<small class="hint">8 caractères minimum.</small>` : ''}</label>` : ''}
         <p class="form-error" data-err hidden></p>
-        <button class="btn primary block lg">${mode === 'register' ? 'C’est parti' : 'Se connecter'}</button>
+        <p class="form-ok" data-ok hidden></p>
+        <button class="btn primary block lg">${view === 'register' ? 'C’est parti' : view === 'login' ? 'Se connecter' : 'Recevoir le lien'}</button>
+        ${view === 'login' ? html`<button type="button" class="link center-btn" data-act="mode" data-m="forgot">Mot de passe oublié ?</button>` : ''}
+        ${view === 'forgot' ? html`<button type="button" class="link center-btn" data-act="mode" data-m="login">Retour à la connexion</button>` : ''}
       </form>
+      ${backendMode === 'local' ? html`<p class="muted small center">Mode local (essais) : les comptes et séances restent dans ce navigateur.</p>` : ''}
     </div>`.s;
     // Pseudo nettoyé pendant la frappe : « Léo Squat » → « leo_squat »
     const userInput = $('[name=username]', el);
-    if (mode === 'register') {
+    if (userInput) {
       userInput.addEventListener('input', () => {
-        const clean = userInput.value.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+        const clean = userInput.value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
           .replace(/[\s-]+/g, '_').replace(/[^a-z0-9_.]/g, '').slice(0, 24);
         if (clean !== userInput.value) userInput.value = clean;
       });
@@ -37,19 +45,33 @@ export function authView(el, { onLogin }) {
       e.preventDefault();
       const body = Object.fromEntries(new FormData(e.target));
       const btn = $('button.primary', e.target);
+      const err = $('[data-err]', el), ok = $('[data-ok]', el);
+      err.hidden = true; ok.hidden = true;
       btn.disabled = true;
       try {
-        const r = await api(mode === 'register' ? '/auth/register' : '/auth/login', { method: 'POST', body });
-        setToken(r.token);
-        await onLogin(mode === 'register');
-      } catch (err) {
-        const p = $('[data-err]', el); p.textContent = err.message; p.hidden = false;
-        btn.disabled = false;
+        await initBackend();
+        if (view === 'forgot') {
+          await backend.resetPassword(body.email.trim());
+          ok.textContent = 'Si un compte existe avec cet e-mail, un lien vient d’être envoyé.'; ok.hidden = false;
+        } else if (view === 'register') {
+          if (body.username.length < 3) throw new Error('Nom d’utilisateur : 3 caractères minimum');
+          const r = await backend.signUp({ email: body.email.trim(), password: body.password, username: body.username, display_name: body.display_name.trim() });
+          if (r.needsConfirmation) {
+            ok.textContent = 'Compte créé ! Ouvre le lien reçu par e-mail pour l’activer, puis connecte-toi.'; ok.hidden = false;
+            view = 'login';
+          } else await onLogin(true);
+        } else {
+          await backend.signIn(body.email.trim(), body.password);
+          await onLogin(false);
+        }
+      } catch (ex) {
+        err.textContent = ex.message; err.hidden = false;
       }
+      btn.disabled = false;
     });
   };
   render();
-  delegate(el, { mode: (b) => { mode = b.dataset.m; render(); } });
+  delegate(el, { mode: (b) => { view = b.dataset.m; render(); } });
 }
 
 // ================= RÉGLAGES =================
@@ -104,7 +126,7 @@ export function settingsView(el, { go, logout }) {
 
       <div class="card stack">
         <h3>Compte</h3>
-        <p class="small muted">Connecté en tant que @${u.username}</p>
+        <p class="small muted">Connecté en tant que @${u.username}${backend.email() ? ` (${backend.email()})` : ''}</p>
         <button class="btn ghost" data-act="password">${icon('lock')} Changer de mot de passe</button>
         <button class="btn ghost" data-act="logout">${icon('logout')} Se déconnecter</button>
         <button class="btn ghost danger-text" data-act="delete">${icon('trash')} Supprimer mon compte</button>
@@ -156,7 +178,7 @@ export function settingsView(el, { go, logout }) {
       if (current === null) return;
       const pw = await promptBox('Nouveau mot de passe (8 caractères min.)', { type: 'password' });
       if (pw === null) return;
-      try { const r = await api('/me/password', { method: 'POST', body: { current, password: pw } }); setToken(r.token); toast('Mot de passe changé. Tes autres appareils sont déconnectés.'); }
+      try { await api('/me/password', { method: 'POST', body: { current, password: pw } }); toast('Mot de passe changé'); }
       catch (err) { toastError(err); }
     },
     logout: async () => { if (await confirmBox('Se déconnecter ?', { ok: 'Déconnexion' })) logout(); },
@@ -164,7 +186,7 @@ export function settingsView(el, { go, logout }) {
       if (!(await confirmBox('Supprimer définitivement ton compte, tes séances, messages et abonnements ? Action irréversible.', { ok: 'Continuer', danger: true }))) return;
       const pw = await promptBox('Confirme avec ton mot de passe', { type: 'password', ok: 'Supprimer mon compte' });
       if (pw === null) return;
-      try { await api('/me', { method: 'DELETE', body: { password: pw } }); store.del('active'); toast('Compte supprimé'); logout(true); }
+      try { await api('/me', { method: 'DELETE', body: { password: pw } }); store.del('active'); toast('Compte supprimé'); logout(); }
       catch (err) { toastError(err); }
     }
   });

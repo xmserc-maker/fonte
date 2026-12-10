@@ -119,7 +119,7 @@ async function historyTab(body) {
         <span class="hist-date"><b>${new Date(r.started_at).getDate()}</b><small>${new Date(r.started_at).toLocaleDateString('fr-FR', { weekday: 'short' })}</small></span>
         <span class="grow"><b>${r.title}</b><small>${fmtTime(r.started_at)} · ${fmtDuration(r.duration_s)} · ${fmtVolume(r.volume)} · ${plural(r.sets_count, 'série')}</small></span></a>`)
         : html`<p class="muted small center">Aucune séance ce mois-ci.</p>`}</div>
-      <a class="btn ghost block" href="/api/export.csv" data-act="export">${icon('download')} Exporter tout l’historique (CSV)</a>
+      <a class="btn ghost block" href="#" data-act="export">${icon('download')} Exporter tout l’historique (CSV)</a>
     </div>`.s;
   };
   await draw();
@@ -133,9 +133,15 @@ async function historyTab(body) {
 
 export async function exportCsv() {
   try {
-    const res = await fetch('/api/export.csv', { headers: { Authorization: `Bearer ${store.get('token')}` } });
-    if (!res.ok) throw new Error('Export impossible');
-    const blob = await res.blob();
+    const rows = await api('/export');
+    const esc = (v) => {
+      let x = v === null || v === undefined ? '' : String(v);
+      if (/^[=+\-@]/.test(x)) x = "'" + x; // pas d'injection de formule dans le tableur
+      return /[";\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x;
+    };
+    const lines = ['date;seance;duree_min;exercice;serie;type;poids_kg;reps;secondes;rpe'];
+    for (const r of rows) lines.push([new Date(r.started_at).toISOString(), r.title, Math.round(r.duration_s / 60), r.name, r.position + 1, r.kind, r.weight, r.reps, r.seconds, r.rpe].map(esc).join(';'));
+    const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = `fonte-${new Date().toISOString().slice(0, 10)}.csv`;

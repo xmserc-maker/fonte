@@ -598,3 +598,54 @@ details.mini-hist summary { font-size: 13px; color: var(--muted); font-weight: 6
 .prog-list li { display: flex; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .prog-list small { color: var(--muted); }
 .ex-detail .row { gap: 10px; }
+
+/* ================= v3 : amis, battles, séances types ================= */
+a.tab { display: inline-flex; align-items: center; gap: 6px; }
+.tab .count-badge { min-width: 18px; height: 18px; font-size: 11px; }
+.form-ok { color: var(--accent); font-size: 14px; }
+.row-actions { display: flex; gap: 6px; align-items: center; flex: none; }
+.row-actions .btn.sm { padding: 0 10px; }
+.btn.grow { flex: 1; }
+.friend-btn { white-space: nowrap; }
+.battle-btn { border-color: rgba(255,93,93,.5); }
+
+/* Séances types */
+.routine-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+.routine-tile { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.rt-main { display: flex; flex-direction: column; gap: 6px; width: 100%; text-align: left; padding: 14px 14px 10px; }
+.rt-main:active { background: var(--surface-2); }
+.rt-name { font-size: 18px; font-weight: 800; }
+.rt-actions, .rt-order { display: flex; gap: 8px; align-items: center; padding: 0 12px 12px; }
+.intro-card { display: flex; flex-direction: column; gap: 10px; border-color: var(--accent); background: linear-gradient(160deg, rgba(200,255,46,.08), var(--surface) 60%); }
+.section-toggle { text-align: left; font-weight: 800; font-size: 17px; padding: 8px 0; }
+
+/* Battle dans la discussion */
+.battle-msg { display: flex; flex-direction: column; gap: 4px; min-width: 230px; padding: 12px 14px; border-radius: 18px; margin-bottom: 3px;
+  background: linear-gradient(135deg, rgba(255,93,93,.16), rgba(200,255,46,.1)); border: 1px solid rgba(255,93,93,.45); color: var(--text); }
+.battle-msg small { color: var(--muted); font-size: 12px; }
+.bm-head { display: flex; flex-direction: column; }
+.bm-head span { font-weight: 900; letter-spacing: .08em; color: var(--danger); font-size: 13px; }
+.bm-score { display: flex; gap: 10px; align-items: baseline; font-size: 28px; font-weight: 900; }
+.bm-score .win { color: var(--accent); }
+.bm-line { font-size: 14px; }
+
+/* Battle card */
+.battle-card { border-radius: 22px; padding: 18px 14px; border: 1px solid rgba(255,93,93,.4);
+  background: radial-gradient(circle at 50% 0, rgba(255,93,93,.18), transparent 60%), var(--surface); }
+.bc-top { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 6px; }
+.bc-side { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; min-width: 0; position: relative; padding-top: 14px; }
+.bc-side b { font-size: 16px; }
+.bc-side a, .bc-side small { max-width: 100%; }
+.bc-side.winner .avatar { box-shadow: 0 0 0 3px var(--bg), 0 0 0 6px var(--gold); }
+.crown { position: absolute; top: -4px; font-size: 22px; }
+.vs { font-size: 28px; font-weight: 900; color: var(--danger); font-style: italic; }
+.bc-rows { margin: 16px 0 10px; display: flex; flex-direction: column; }
+.bc-row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 9px 4px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.bc-row span { font-weight: 800; font-size: 17px; text-align: center; color: var(--muted); }
+.bc-row span.win { color: var(--accent); }
+.bc-row small { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; font-weight: 700; text-align: center; min-width: 88px; }
+.bc-result { text-align: center; display: flex; flex-direction: column; gap: 4px; padding-top: 6px; }
+.bc-result b { font-size: 34px; font-weight: 900; }
+.bc-result span { color: var(--muted); }
+.friend-chip { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; width: 78px; font-size: 12px; font-weight: 650; }
+.friend-chip span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -1,6 +1,6 @@
 import { html, icon, avatar, timeAgo, fmtDuration, fmtVolume, fmtSet, bestSet, VIS_LABEL, FEELINGS, plural } from './util.js';
 import { api, state } from './api.js';
-import { toastError } from './ui.js';
+import { toast, toastError } from './ui.js';
 import { exThumb } from './exinfo.js';
 
 // Carte de séance pour le fil et les profils
@@ -54,16 +54,40 @@ export async function toggleLike(btn) {
 
 export const userRow = (u, { action = true } = {}) => html`<div class="user-row">
   <a href="#/u/${u.id}" class="grow row">${avatar(u)}<span class="grow"><b>${u.display_name}</b><small>@${u.username}${u.bio ? ' · ' + u.bio : ''}</small></span></a>
-  ${action && state.me && u.id !== state.me.id ? html`<button class="btn sm ${u.following ? 'ghost' : 'primary'}" data-act="follow" data-id="${u.id}">${u.following ? 'Abonné' : 'Suivre'}</button>` : ''}
+  ${action && state.me && u.id !== state.me.id ? html`<span class="row-actions">${u.friend !== undefined ? friendBtn(u.id, u.friend) : ''}
+    <button class="btn sm ${u.following ? 'ghost' : ''}" data-act="follow" data-id="${u.id}">${u.following ? 'Abonné' : 'Suivre'}</button></span>` : ''}
 </div>`;
 
 export async function toggleFollow(btn) {
   btn.disabled = true;
   try {
     const r = await api(`/users/${btn.dataset.id}/follow`, { method: 'POST' });
-    btn.classList.toggle('primary', !r.following);
     btn.classList.toggle('ghost', r.following);
     btn.textContent = r.following ? 'Abonné' : 'Suivre';
   } catch (e) { toastError(e); }
   btn.disabled = false;
+}
+
+// ---------- Amis ----------
+const FRIEND_LABEL = { none: '+ Ami', sent: 'Demande envoyée', received: 'Accepter', friends: '✓ Amis' };
+export const friendBtn = (id, status = 'none', size = 'sm') => html`<button class="btn ${size} ${status === 'none' || status === 'received' ? 'primary' : 'ghost'} friend-btn" data-act="friend" data-id="${id}" data-status="${status}">${FRIEND_LABEL[status] || FRIEND_LABEL.none}</button>`;
+
+export async function friendAction(btn, { confirmRemove } = {}) {
+  const id = btn.dataset.id, st = btn.dataset.status;
+  btn.disabled = true;
+  try {
+    let r;
+    if (st === 'friends' || st === 'sent') {
+      if (confirmRemove && !(await confirmRemove(st))) { btn.disabled = false; return st; }
+      r = await api(`/friends/${id}`, { method: 'DELETE' });
+    } else r = await api(`/friends/${id}`, { method: 'POST' });
+    btn.dataset.status = r.friend;
+    btn.textContent = FRIEND_LABEL[r.friend];
+    btn.classList.toggle('primary', r.friend === 'none' || r.friend === 'received');
+    btn.classList.toggle('ghost', !(r.friend === 'none' || r.friend === 'received'));
+    if (r.friend === 'friends') toast('Vous êtes amis 🤝');
+    if (r.friend === 'sent') toast('Demande d’ami envoyée');
+    btn.disabled = false;
+    return r.friend;
+  } catch (e) { toastError(e); btn.disabled = false; return st; }
 }

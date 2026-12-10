@@ -17,12 +17,12 @@ export const favs = {
 
 // Vignette d'exercice : photo si dispo, sinon silhouette du muscle ciblé
 export const exThumb = (e, size = '') => (e.img
-  ? html`<span class="ex-thumb ${size}"><img src="/ex/${e.img}/0.jpg" alt="" loading="lazy" decoding="async"></span>`
+  ? html`<span class="ex-thumb ${size}"><img src="ex/${e.img}/0.jpg" alt="" loading="lazy" decoding="async"></span>`
   : html`<span class="ex-thumb ${size} map">${bodyMap(exerciseLevels(e), { compact: true, side: sideOf(e.muscle) })}</span>`);
 
 // Photos départ / arrivée qui s'enchaînent comme une animation
 export const exAnim = (e) => (e.img
-  ? html`<div class="ex-anim"><img src="/ex/${e.img}/0.jpg" alt="Position de départ"><img src="/ex/${e.img}/1.jpg" alt="Position d'arrivée" class="end"></div>`
+  ? html`<div class="ex-anim"><img src="ex/${e.img}/0.jpg" alt="Position de départ"><img src="ex/${e.img}/1.jpg" alt="Position d'arrivée" class="end"></div>`
   : '');
 
 export const typeLabel = { weight: 'Charge × répétitions', bodyweight: 'Poids du corps (+ lest)', time: 'Durée' };

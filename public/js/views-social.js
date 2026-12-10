@@ -1,10 +1,10 @@
 import { html, $, delegate, icon, avatar, timeAgo, fmtDuration, fmtVolume, fmtNum, fmtSet, fmtSeconds, KIND_LABEL, FEELINGS, VIS_LABEL, plural, debounce, fmtDate, store } from './util.js';
 import { api, state, bus, outbox } from './api.js';
 import { topbar, loading, emptyState, toast, toastError, confirmBox, actionSheet, sheet } from './ui.js';
-import { workoutCard, toggleLike, userRow, toggleFollow } from './cards.js';
+import { workoutCard, toggleLike, userRow, toggleFollow, friendBtn, friendAction } from './cards.js';
 import { barChart, heatmap, ring } from './charts.js';
 import { active, editWorkout, prLabel } from './workout.js';
-import { shareWorkout } from './views-chat.js';
+import { shareWorkout, startBattle } from './views-chat.js';
 import { exThumb } from './exinfo.js';
 
 // ================= FIL D'ACTUALITÉ =================
@@ -164,12 +164,12 @@ export async function workoutView(el, { go, params }) {
     menu: async () => {
       const v = await actionSheet(w.title, mine ? [
         { label: 'Modifier la séance', value: 'edit', icon: 'edit' },
-        { label: 'Enregistrer comme routine', value: 'routine', icon: 'copy' },
+        { label: 'Enregistrer comme séance type', value: 'routine', icon: 'copy' },
         { label: 'Refaire cette séance', value: 'redo', icon: 'play' },
         { label: 'Partager dans une discussion', value: 'share', icon: 'share' },
         { label: 'Supprimer', value: 'del', icon: 'trash', danger: true }
       ] : [
-        { label: 'Copier dans mes routines', value: 'routine', icon: 'copy' },
+        { label: 'Copier dans mes séances types', value: 'routine', icon: 'copy' },
         { label: 'Partager dans une discussion', value: 'share', icon: 'share' },
         { label: `Voir le profil de ${w.user.display_name}`, value: 'profile', icon: 'user' }
       ]);
@@ -183,7 +183,7 @@ export async function workoutView(el, { go, params }) {
         startWorkout({ routine: { name: w.title, exercises: w.exercises.map((e) => ({ exercise_id: e.exercise_id, sets: e.sets })) } });
         go('#/log');
       }
-      if (v === 'routine') { try { await api(`/workouts/${w.id}/copy-routine`, { method: 'POST', body: {} }); toast('Ajouté à tes routines'); } catch (e) { toastError(e); } }
+      if (v === 'routine') { try { await api(`/workouts/${w.id}/copy-routine`, { method: 'POST', body: {} }); toast('Ajoutée à tes séances types'); } catch (e) { toastError(e); } }
       if (v === 'share') shareWorkout(w.id);
       if (v === 'profile') go(`#/u/${w.user_id}`);
       if (v === 'del' && await confirmBox('Supprimer définitivement cette séance ?', { ok: 'Supprimer', danger: true })) {
@@ -195,7 +195,7 @@ export async function workoutView(el, { go, params }) {
 
 // ================= PROFIL =================
 export async function profileView(el, { go, params }) {
-  const uid = params[0] ? +params[0] : state.me.id;
+  const uid = params[0] || state.me.id;
   const mine = uid === state.me.id;
   el.innerHTML = html`${topbar('Profil', { back: !mine })}${loading()}`.s;
   let p;
@@ -215,10 +215,13 @@ export async function profileView(el, { go, params }) {
         <div><b>${s.totals.workouts}</b><small>Séances</small></div>
         <a href="#/u/${uid}/followers"><b>${p.followers}</b><small>Abonnés</small></a>
         <a href="#/u/${uid}/following"><b>${p.following}</b><small>Abonnements</small></a>
+        <div><b>${p.friends}</b><small>Amis</small></div>
       </div>
       ${mine ? html`<div class="row gap"><a class="btn grow" href="#/settings">${icon('edit')} Modifier le profil</a><a class="btn grow" href="#/progress">${icon('chart')} Mes progrès</a></div>`
-        : html`<div class="row gap"><button class="btn grow ${p.is_following ? 'ghost' : 'primary'}" data-act="follow" data-id="${uid}">${p.is_following ? 'Abonné' : 'Suivre'}</button>
-            <button class="btn grow" data-act="dm">${icon('chat')} Message</button></div>`}
+        : html`<div class="row gap">${friendBtn(uid, p.friend, 'grow')}
+            <button class="btn grow ${p.is_following ? 'ghost' : ''}" data-act="follow" data-id="${uid}">${p.is_following ? 'Abonné' : 'Suivre'}</button></div>
+          ${p.friend === 'friends' ? html`<div class="row gap"><button class="btn grow" data-act="dm">${icon('chat')} Message</button>
+            <button class="btn grow battle-btn" data-act="battle">⚔️ Défier</button></div>` : ''}`}
       <div class="stat-grid">
         <div class="card"><small>Volume total</small><b>${fmtVolume(s.totals.volume)}</b></div>
         <div class="card"><small>Temps sous la barre</small><b>${fmtDuration(s.totals.duration)}</b></div>
@@ -244,6 +247,12 @@ export async function profileView(el, { go, params }) {
   delegate(el, {
     back: () => history.back(),
     follow: async (b) => { await toggleFollow(b); },
+    friend: async (b) => {
+      const st = await friendAction(b, { confirmRemove: (s) => confirmBox(s === 'friends' ? `Retirer ${p.user.display_name} de tes amis ?` : 'Annuler la demande d’ami ?', { ok: 'Oui', danger: true }) });
+      if ((st === 'friends') !== (p.friend === 'friends')) go(location.hash, true);
+      p.friend = st;
+    },
+    battle: () => startBattle(uid),
     dm: async () => {
       try { const c = await api('/conversations', { method: 'POST', body: { user_ids: [uid] } }); go(`#/chat/${c.id}`); } catch (e) { toastError(e); }
     },
@@ -258,7 +267,7 @@ export async function followsView(el, { params }) {
   el.innerHTML = html`${topbar(type === 'following' ? 'Abonnements' : 'Abonnés', { back: true })}<div class="page" data-list>${loading()}</div>`.s;
   const rows = await api(`/users/${uid}/follows?type=${type}`);
   $('[data-list]', el).innerHTML = rows.length ? rows.map((u) => userRow(u).s).join('') : emptyState('Personne pour l’instant', '').s;
-  delegate(el, { back: () => history.back(), follow: toggleFollow });
+  delegate(el, { back: () => history.back(), follow: toggleFollow, friend: (b) => friendAction(b) });
 }
 
 // ================= RECHERCHE D'ATHLÈTES =================
@@ -276,7 +285,7 @@ export async function searchView(el) {
   };
   run('');
   $('[data-q]', el).addEventListener('input', debounce((e) => run(e.target.value.trim()), 200));
-  delegate(el, { back: () => history.back(), follow: toggleFollow });
+  delegate(el, { back: () => history.back(), follow: toggleFollow, friend: (b) => friendAction(b) });
 }
 
 // ================= NOTIFICATIONS =================
@@ -287,9 +296,14 @@ export async function notificationsView(el) {
     like: html`a donné du respect 💪 à <b>${n.workout_title || 'ta séance'}</b>`,
     comment: html`a commenté <b>${n.workout_title || 'ta séance'}</b> : « ${n.body} »`,
     reply: html`a aussi commenté <b>${n.workout_title || 'une séance'}</b> : « ${n.body} »`,
-    follow: html`s'est abonné·e à toi`
+    follow: html`s'est abonné·e à toi`,
+    friend_request: html`veut t’ajouter en ami 🤝`,
+    friend_accept: html`a accepté ta demande d’ami 🤝`,
+    battle: html`te lance un défi ⚔️ avec <b>${n.workout_title || 'sa séance'}</b>`,
+    battle_answer: html`a relevé ton défi ⚔️ : découvre le résultat !`
   }[n.type] || '');
-  $('[data-list]', el).innerHTML = rows.length ? rows.map((n) => html`<a class="notif ${n.read ? '' : 'unread'}" href="${n.workout_id ? `#/w/${n.workout_id}${n.type !== 'like' ? '#comments' : ''}` : `#/u/${n.actor_id}`}">
+  const link = (n) => (n.battle_id ? `#/battle/${n.battle_id}` : n.type.startsWith('friend') ? '#/friends' : n.workout_id ? `#/w/${n.workout_id}${n.type !== 'like' ? '#comments' : ''}` : `#/u/${n.actor_id}`);
+  $('[data-list]', el).innerHTML = rows.length ? rows.map((n) => html`<a class="notif ${n.read ? '' : 'unread'}" href="${link(n)}">
     ${avatar(n)}<span class="grow"><b>${n.display_name}</b> ${text(n)}<small>${timeAgo(n.created_at)}</small></span></a>`.s).join('')
     : emptyState('Aucune notification', 'Les respects, commentaires et nouveaux abonnés apparaîtront ici.').s;
   await api('/notifications/read', { method: 'POST' }).catch(() => {});

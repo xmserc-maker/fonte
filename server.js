@@ -1,63 +1,15 @@
-import { createServer } from 'node:http';
+// Serveur de développement : sert l'app (dossier public/) sur http://localhost:3100.
+// En production, l'app est un site statique hébergé sur GitHub Pages, les données sur Supabase.
+// Sans configuration Supabase (public/config.js vide), l'app tourne en mode local : Postgres dans le navigateur.
+import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { WebSocketServer } from 'ws';
-import { openDb } from './src/db.js';
-import { createApp } from './src/app.js';
-import { userFromToken } from './src/auth.js';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3100;
-const db = openDb(process.env.DB_FILE || join(root, 'data', 'fonte.db'));
-
-// Temps réel : chaque utilisateur peut avoir plusieurs sockets (téléphone + ordi)
-const sockets = new Map();
-const hub = {
-  send(userId, payload) {
-    const set = sockets.get(userId);
-    if (!set) return;
-    const data = JSON.stringify(payload);
-    for (const ws of set) if (ws.readyState === 1) ws.send(data);
-  }
-};
-
-const app = createApp(db, { hub, staticDir: join(root, 'public') });
-const server = createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 });
-
-wss.on('connection', (ws) => {
-  let userId = null;
-  const authTimer = setTimeout(() => ws.close(4001, 'auth'), 5000);
-  ws.isAlive = true;
-  ws.on('pong', () => { ws.isAlive = true; });
-  ws.on('message', (raw) => {
-    let msg;
-    try { msg = JSON.parse(raw); } catch { return; }
-    if (msg.type === 'auth' && !userId) {
-      const u = userFromToken(db, msg.token);
-      if (!u) return ws.close(4001, 'auth');
-      clearTimeout(authTimer);
-      userId = u.id;
-      if (!sockets.has(userId)) sockets.set(userId, new Set());
-      sockets.get(userId).add(ws);
-      ws.send(JSON.stringify({ type: 'ready' }));
-    }
-  });
-  ws.on('close', () => {
-    clearTimeout(authTimer);
-    if (userId && sockets.has(userId)) {
-      sockets.get(userId).delete(ws);
-      if (!sockets.get(userId).size) sockets.delete(userId);
-    }
-  });
-});
-
-setInterval(() => {
-  for (const ws of wss.clients) {
-    if (!ws.isAlive) { ws.terminate(); continue; }
-    ws.isAlive = false;
-    ws.ping();
-  }
-}, 30000).unref();
-
-server.listen(PORT, () => console.log(`Fonte prêt sur http://localhost:${PORT}`));
+const app = express();
+app.disable('x-powered-by');
+const noCache = { setHeaders: (res, path) => res.setHeader('Cache-Control', /[\\/](ex|icons)[\\/]/.test(path) ? 'public, max-age=604800' : 'no-cache') };
+app.use('/vendor/pglite', express.static(join(root, 'node_modules', '@electric-sql', 'pglite', 'dist'), noCache));
+app.use(express.static(join(root, 'public'), noCache));
+app.listen(PORT, () => console.log(`Fonte (dev) sur http://localhost:${PORT}`));

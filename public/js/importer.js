@@ -58,14 +58,14 @@ const n = (v) => {
 
 export function importCsv(text, unit = 1) {
   const rows = parseCsv(text);
-  if (rows.length < 2) throw Object.assign(new Error('Fichier vide ou illisible'), { status: 400 });
+  if (rows.length < 2) throw new Error('Fichier vide ou illisible');
   const head = rows[0].map((h) => h.trim().toLowerCase());
   const col = (...names) => { for (const nm of names) { const i = head.indexOf(nm); if (i >= 0) return i; } return -1; };
   let format;
   if (col('exercise_title') >= 0) format = 'Hevy';
   else if (col('exercise name') >= 0) format = 'Strong';
   else if (col('exercice') >= 0 && col('seance') >= 0) format = 'Fonte';
-  else throw Object.assign(new Error('Format non reconnu : exporte depuis Strong, Hevy ou Fonte (CSV)'), { status: 400 });
+  else throw new Error('Format non reconnu : exporte depuis Strong, Hevy ou Fonte (CSV)');
 
   const C = format === 'Hevy' ? {
     title: col('title'), start: col('start_time'), end: col('end_time'), notes: col('description'), ex: col('exercise_title'),

@@ -1,12 +1,14 @@
 import { html, $, icon } from './util.js';
-import { api, state, bus, getToken, setToken, loadMe, loadExercises, connectRealtime, disconnectRealtime, outbox } from './api.js';
-import { toast, sheet } from './ui.js';
+import { api, state, bus, isLoggedIn, loadMe, loadExercises, connectRealtime, disconnectRealtime, outbox } from './api.js';
+import { initBackend, onAuthChange, backend, mode } from './backend.js';
+import { toast, sheet, promptBox, toastError } from './ui.js';
 import { active, logView, startView, routineEditView, renderRestBar } from './workout.js';
 import { feedView, workoutView, profileView, followsView, searchView, notificationsView, leaderboardView } from './views-social.js';
 import { progressView, exerciseView, toolsView } from './views-progress.js';
-import { chatListView, chatView, newChatView } from './views-chat.js';
+import { chatListView, chatView, newChatView, friendsView, battleView } from './views-chat.js';
 import { authView, settingsView } from './views-account.js';
 
+const UUID = '([0-9a-f-]{36})';
 const routes = [
   [/^#?\/?$/, feedView, 'feed'],
   [/^#\/w\/(\d+)/, workoutView, 'feed'],
@@ -19,9 +21,11 @@ const routes = [
   [/^#\/chat$/, chatListView, 'chat'],
   [/^#\/chat\/new$/, newChatView, 'chat'],
   [/^#\/chat\/(\d+)$/, chatView, 'chat-room'],
+  [/^#\/friends$/, friendsView, 'chat'],
+  [/^#\/battle\/(\d+)$/, battleView, 'chat'],
   [/^#\/me$/, profileView, 'me'],
-  [/^#\/u\/(\d+)\/(followers|following)$/, followsView, 'me'],
-  [/^#\/u\/(\d+)$/, profileView, 'me'],
+  [new RegExp(`^#\\/u\\/${UUID}\\/(followers|following)$`), followsView, 'me'],
+  [new RegExp(`^#\\/u\\/${UUID}$`), profileView, 'me'],
   [/^#\/search$/, searchView, 'feed'],
   [/^#\/notifications$/, notificationsView, 'feed'],
   [/^#\/leaderboard$/, leaderboardView, 'feed'],
@@ -38,9 +42,8 @@ export function go(hash, replace = false) {
   route();
 }
 
-function logout(skipApi = false) {
-  if (!skipApi) api('/auth/logout', { method: 'POST' }).catch(() => {});
-  setToken(null);
+async function logout() {
+  await api('/auth/logout', { method: 'POST' }).catch(() => {});
   disconnectRealtime();
   state.me = null; state.exercises = null;
   boot();
@@ -53,7 +56,7 @@ function shell() {
       <a href="#/progress" data-tab="progress">${icon('chart')}<span>Progrès</span></a>
       <a href="#/start" data-tab="start" class="tab-plus" aria-label="Séance">${icon('plus')}</a>
       <a href="#/chat" data-tab="chat" class="rel">${icon('chat')}<span>Messages</span><i class="nav-badge" data-mbadge hidden></i></a>
-      <a href="#/me" data-tab="me" class="rel">${icon('user')}<span>Profil</span><i class="nav-badge dot" data-pbadge hidden></i></a>
+      <a href="#/me" data-tab="me" class="rel">${icon('user')}<span>Profil</span></a>
     </nav>`.s;
 }
 
@@ -93,29 +96,35 @@ async function route() {
   }
 }
 
-function setBadges({ notifications = 0, messages = 0 }) {
-  const m = $('[data-mbadge]'), p = $('[data-pbadge]');
-  if (m) { m.hidden = !messages; m.textContent = messages > 9 ? '9+' : messages; }
-  if (p) p.hidden = true;
-  document.title = messages + notifications ? `(${messages + notifications}) Fonte` : 'Fonte';
-  if (navigator.setAppBadge) (messages + notifications ? navigator.setAppBadge(messages + notifications) : navigator.clearAppBadge()).catch(() => {});
+function setBadges({ notifications = 0, messages = 0, friends = 0 }) {
+  const m = $('[data-mbadge]');
+  const chat = messages + friends;
+  if (m) { m.hidden = !chat; m.textContent = chat > 9 ? '9+' : chat; }
+  const total = chat + notifications;
+  document.title = total ? `(${total}) Fonte` : 'Fonte';
+  if (navigator.setAppBadge) (total ? navigator.setAppBadge(total) : navigator.clearAppBadge()).catch(() => {});
 }
 
 function welcome() {
   sheet('Bienvenue sur Fonte 👋', html`<div class="stack">
-    <p>Trois choses pour bien démarrer :</p>
+    <p>Pour démarrer en 2 minutes :</p>
     <ol class="steps">
-      <li><b>Lance une séance</b> avec le bouton ${icon('plus', 'xs')} au centre. Ajoute tes exercices, tape la charge et les reps, puis ✓ : le chrono de repos démarre tout seul.</li>
-      <li><b>Suis tes potes</b> pour voir leurs séances, leur donner du respect 💪 et te mesurer à eux dans le classement.</li>
+      <li><b>Crée tes séances types</b> (ex. Push, Pull, Jambes) : tes exercices et tes temps de repos, une seule fois. Ensuite, un tap pour lancer et tu n’as plus qu’à noter charges et répétitions.</li>
+      <li><b>Ajoute tes amis</b> dans Messages pour discuter, leur envoyer tes séances et les défier en <b>battle</b> ⚔️.</li>
       <li><b>Installe l’app</b> sur ton écran d’accueil (Partager → « Sur l’écran d’accueil »).</li>
     </ol>
-    <a class="btn primary block" href="#/search" data-act="close">Trouver des athlètes</a>
-    <a class="btn block" href="#/start" data-act="close">Commencer une séance</a>
+    <a class="btn primary block" href="#/routine/new" data-act="close">Créer ma première séance type</a>
+    <a class="btn block" href="#/friends" data-act="close">Ajouter des amis</a>
   </div>`);
 }
 
 async function boot() {
-  if (!getToken()) {
+  try { await initBackend(); } catch (e) {
+    app.innerHTML = html`<main id="view"><div class="page"><div class="empty"><h3>Démarrage impossible</h3><p>${e.message}</p><button class="btn primary" data-retry>Réessayer</button></div></div></main>`.s;
+    $('[data-retry]').addEventListener('click', () => location.reload());
+    return;
+  }
+  if (!isLoggedIn()) {
     document.body.classList.add('no-tabbar');
     app.innerHTML = '<main id="view"><div class="view"></div></main>';
     authView($('#view .view'), {
@@ -127,8 +136,7 @@ async function boot() {
     return;
   }
   try { await start(); } catch (e) {
-    if (e.status === 401) return boot();
-    // hors-ligne au démarrage : on reste sur la séance en cours si elle existe
+    if (e.status === 401) { await backend.signOut(); return boot(); }
     app.innerHTML = html`<main id="view"><div class="page"><div class="empty"><h3>Connexion impossible</h3><p>${e.message}</p><button class="btn primary" data-retry>Réessayer</button></div></div></main>`.s;
     $('[data-retry]').addEventListener('click', boot);
   }
@@ -142,26 +150,46 @@ async function start() {
   outbox.flush();
   renderRestBar();
   route();
+  if (mode === 'local' && !sessionStorage.getItem('fonte.localWarn')) {
+    sessionStorage.setItem('fonte.localWarn', '1');
+    toast('Mode local : tes données restent dans ce navigateur (essais).');
+  }
 }
 
 let badgeTimer;
-const refreshBadges = () => { clearTimeout(badgeTimer); badgeTimer = setTimeout(() => api('/me').then((r) => bus.emit('badges', { notifications: r.unread_notifications, messages: r.unread_messages })).catch(() => {}), 150); };
+const refreshBadges = () => {
+  clearTimeout(badgeTimer);
+  badgeTimer = setTimeout(() => api('/me').then((r) => bus.emit('badges', { notifications: r.unread_notifications, messages: r.unread_messages, friends: r.pending_friends })).catch(() => {}), 150);
+};
 
 bus.on('badges', setBadges);
 bus.on('badges-refresh', refreshBadges);
 bus.on('logout', () => { if (state.me) { state.me = null; boot(); } });
-bus.on('rt:notification', () => refreshBadges());
+bus.on('rt:notification', () => { refreshBadges(); bus.emit('notification-received'); });
 bus.on('rt:message', ({ message }) => {
   refreshBadges();
   const inRoom = location.hash === `#/chat/${message.conversation_id}`;
-  if (message.user_id !== state.me?.id && !inRoom) toast(`💬 ${message.display_name} : ${message.body || 'a partagé une séance'}`);
+  if (message.user_id !== state.me?.id && !inRoom) {
+    toast(`💬 ${message.display_name} : ${message.battle_id ? '⚔️ battle' : message.body || 'a partagé une séance'}`);
+  }
+});
+
+// Lien « mot de passe oublié » reçu par e-mail
+onAuthChange(async (event) => {
+  if (event === 'recovery') {
+    const pw = await promptBox('Choisis ton nouveau mot de passe (8 caractères min.)', { type: 'password', ok: 'Enregistrer' });
+    if (pw) {
+      try { await backend.updatePassword(pw); toast('Mot de passe changé'); boot(); } catch (e) { toastError(e); }
+    }
+  }
+  if (event === 'signed_out' && state.me) { state.me = null; boot(); }
 });
 
 window.addEventListener('hashchange', route);
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); window.__installPrompt = e; });
 
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 }
 
 boot();

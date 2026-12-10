@@ -11,7 +11,8 @@ export const active = {
   clear: () => { store.del('active'); store.del('rest'); }
 };
 
-const newSet = (from = {}) => ({ id: uid(), kind: from.kind || 'N', weight: from.weight ?? '', reps: from.reps ?? '', seconds: from.seconds ?? '', rpe: from.rpe ?? '', done: false });
+const newSet = (from = {}) => ({ id: uid(), kind: from.kind || 'N', weight: from.weight ?? '', reps: from.reps ?? '', seconds: from.seconds ?? '', rpe: from.rpe ?? '', done: false,
+  tWeight: from.tWeight || '', tReps: from.tReps || '', tSeconds: from.tSeconds || '' });
 
 function autoTitle(date = new Date()) {
   const h = date.getHours();
@@ -34,7 +35,8 @@ export function startWorkout({ routine = null, exercises = [], past = false } = 
       rest: ex.rest ?? state.me.default_rest,
       notes: ex.notes || '',
       superset: ex.superset || null,
-      sets: ex.sets && ex.sets.length ? ex.sets.map((s) => newSet({ kind: s.kind, weight: s.weight || '', reps: s.reps || '', seconds: s.seconds || '' })) : [newSet()]
+      // la séance type donne les objectifs (affichés en grisé) : on ne tape que ce qu'on a vraiment fait
+      sets: ex.sets && ex.sets.length ? ex.sets.map((s) => newSet({ kind: s.kind, tWeight: s.weight || '', tReps: s.reps || '', tSeconds: s.seconds || '' })) : [newSet()]
     }))
   };
   active.save(w);
@@ -123,7 +125,7 @@ function beep() {
 }
 function notifyRestEnd() {
   if (document.visibilityState === 'visible' || !('Notification' in window) || Notification.permission !== 'granted') return;
-  navigator.serviceWorker?.ready.then((r) => r.showNotification('Repos terminé', { body: 'Série suivante 💪', tag: 'rest', renotify: true, icon: '/icons/icon-192.png', vibrate: [300, 120, 300] })).catch(() => {});
+  navigator.serviceWorker?.ready.then((r) => r.showNotification('Repos terminé', { body: 'Série suivante 💪', tag: 'rest', renotify: true, icon: 'icons/icon-192.png', vibrate: [300, 120, 300] })).catch(() => {});
 }
 export const rest = {
   get: () => store.get('rest'),
@@ -237,11 +239,11 @@ export async function logView(el, { go }) {
       <button class="set-kind k${s.kind}" data-act="kind" aria-label="Options de la série">${s.kind === 'N' ? n : KIND_LABEL[s.kind]}${s.rpe ? html`<i class="rpe">@${fmtNum(s.rpe)}</i>` : ''}</button>
       <button class="set-prev" data-act="useprev" ${prev ? '' : 'disabled'}>${prev ? fmtSet(prev, info.type).replace(' kg × ', '×') : '—'}</button>
       ${isTime
-        ? html`<input class="set-in" data-f="seconds" inputmode="numeric" placeholder="${prev ? prev.seconds : 's'}" value="${s.seconds}" aria-label="Secondes">`
-        : html`<input class="set-in" data-f="weight" inputmode="decimal" placeholder="${carry ?? (prev ? fmtNum(prev.weight) : bw ? '+kg' : 'kg')}" value="${s.weight}" aria-label="Charge en kg">`}
+        ? html`<input class="set-in" data-f="seconds" inputmode="numeric" placeholder="${s.tSeconds || (prev ? prev.seconds : 's')}" value="${s.seconds}" aria-label="Secondes">`
+        : html`<input class="set-in" data-f="weight" inputmode="decimal" placeholder="${carry ?? (prev && prev.weight ? fmtNum(prev.weight) : s.tWeight ? fmtNum(s.tWeight) : bw ? '+kg' : 'kg')}" value="${s.weight}" aria-label="Charge en kg">`}
       ${isTime
         ? html`<input class="set-in" data-f="weight" inputmode="decimal" placeholder="${prev && prev.weight ? fmtNum(prev.weight) : '+kg'}" value="${s.weight}" aria-label="Lest">`
-        : html`<input class="set-in" data-f="reps" inputmode="numeric" placeholder="${prev ? prev.reps : 'reps'}" value="${s.reps}" aria-label="Répétitions">`}
+        : html`<input class="set-in" data-f="reps" inputmode="numeric" placeholder="${s.tReps || (prev ? prev.reps : 'reps')}" value="${s.reps}" aria-label="Répétitions">`}
       <button class="set-done" data-act="done" aria-label="Valider la série">${icon('check')}</button>
     </div>`;
   };
@@ -359,8 +361,10 @@ export async function logView(el, { go }) {
         const aboveDone = above && above.done && above.kind !== 'W' && s.kind !== 'W';
         const fill = (f) => {
           if (s[f] !== '' && s[f] !== undefined) return;
+          const target = { weight: s.tWeight, reps: s.tReps, seconds: s.tSeconds }[f];
           if (f === 'weight' && aboveDone && above.weight !== '') s[f] = above.weight;
-          else s[f] = prev && prev[f] ? String(prev[f]) : above && above[f] !== '' ? above[f] : '';
+          else if (f !== 'weight' && target) s[f] = String(target);
+          else s[f] = prev && prev[f] ? String(prev[f]) : target ? String(target) : above && above[f] !== '' ? above[f] : '';
         };
         if (info.type === 'time') { fill('seconds'); fill('weight'); } else { fill('weight'); fill('reps'); }
         const ok = info.type === 'time' ? +s.seconds > 0 : +s.reps > 0;
@@ -448,7 +452,7 @@ export async function logView(el, { go }) {
     addset: (b) => {
       const { ex } = ctx(b);
       const last = ex.sets[ex.sets.length - 1];
-      ex.sets.push(newSet(last ? { kind: last.kind === 'W' ? 'N' : last.kind, weight: last.done ? '' : last.weight, reps: last.done ? '' : last.reps, seconds: last.done ? '' : last.seconds } : {}));
+      ex.sets.push(newSet(last ? { kind: last.kind === 'W' ? 'N' : last.kind, tWeight: last.tWeight, tReps: last.tReps, tSeconds: last.tSeconds } : {}));
       save(); rerenderCard(ex);
     },
     addex: async () => {
@@ -559,8 +563,8 @@ function finishSheet(w, go) {
         <option value="public" ${(w.visibility || 'public') === 'public' ? 'selected' : ''}>Tout le monde</option>
         <option value="followers" ${w.visibility === 'followers' ? 'selected' : ''}>Mes abonnés</option>
         <option value="private" ${w.visibility === 'private' ? 'selected' : ''}>Moi uniquement</option></select></label>
-      ${w.routine_id ? html`<label class="check"><input type="checkbox" name="update_routine"> Mettre à jour la routine avec cette séance</label>` : ''}
-      ${!w.routine_id && !w.edit_id ? html`<label class="check"><input type="checkbox" name="save_routine"> Enregistrer aussi comme routine</label>` : ''}
+      ${w.routine_id ? html`<label class="check"><input type="checkbox" name="update_routine"> Mettre à jour les objectifs de la séance type avec ce que j’ai fait</label>` : ''}
+      ${!w.routine_id && !w.edit_id ? html`<label class="check"><input type="checkbox" name="save_routine"> Enregistrer comme séance type (pour la refaire en un tap)</label>` : ''}
       <button class="btn primary block lg" type="submit">${w.edit_id ? 'Enregistrer' : 'Publier la séance'}</button>
     </form>`,
   (el, close) => {
@@ -664,62 +668,95 @@ export function plateSheet(target = '') {
 
 // ================= ÉCRAN DE DÉPART =================
 const thumbs = (exs) => html`<div class="thumb-row">${exs.slice(0, 6).map((e) => exThumb(e, 'sm'))}${exs.length > 6 ? html`<span class="more-n">+${exs.length - 6}</span>` : ''}</div>`;
+const routineMeta = (r) => {
+  const sets = r.exercises.reduce((n, e) => n + e.sets.length, 0);
+  const muscles = [...new Set(r.exercises.map((e) => e.muscle))].slice(0, 3).join(' · ');
+  return `${r.exercises.length} exercice${r.exercises.length > 1 ? 's' : ''} · ${sets} séries${muscles ? ' · ' + muscles : ''}`;
+};
 
 export async function startView(el, { go }) {
   if (active.get()) { go('#/log', true); return; }
   const [routines, programs] = await Promise.all([api('/routines'), api('/programs')]);
-  let openProg = null;
+  let openProg = null, showProgs = !routines.length, reorder = false;
   const render = () => {
     el.innerHTML = html`
-      <header class="topbar"><h1 class="big">Nouvelle séance</h1></header>
+      <header class="topbar"><h1 class="big">Nouvelle séance</h1>
+        ${routines.length > 1 ? html`<div class="topbar-actions"><button class="btn ghost sm" data-act="reorder">${reorder ? 'Terminé' : 'Réordonner'}</button></div>` : ''}</header>
       <div class="page stack">
-        <button class="btn primary block lg" data-act="empty">${icon('play')} Démarrer une séance vide</button>
-        <button class="btn ghost block" data-act="past">${icon('calendar')} Noter une séance déjà faite</button>
-        <div class="section-head"><h2>Mes routines</h2><button class="link" data-act="newroutine">${icon('plus')} Créer</button></div>
-        ${routines.length ? routines.map((r) => html`<article class="card routine">
-          <div class="row"><div class="grow"><h3>${r.name}</h3><p class="muted small">${r.exercises.map((e) => e.name).join(' · ')}</p></div>
-          <button class="icon-btn" data-act="rmenu" data-id="${r.id}" aria-label="Options">${icon('more')}</button></div>
-          ${thumbs(r.exercises)}
-          <button class="btn block" data-act="startr" data-id="${r.id}">${icon('play')} Lancer · ${r.exercises.length} exercice${r.exercises.length > 1 ? 's' : ''}, ${r.exercises.reduce((n, e) => n + e.sets.length, 0)} séries</button>
-        </article>`) : html`<div class="card muted small">Une routine, c'est un modèle de séance (ex. « Push », « Jambes »). Crée-en une, copie un programme ci-dessous, ou coche « Enregistrer comme routine » à la fin d'une séance.</div>`}
-        <div class="section-head"><h2>Programmes prêts à l’emploi</h2></div>
-        ${programs.map((p) => html`<article class="card routine">
+        <div class="section-head"><h2>Mes séances types</h2><button class="link" data-act="newroutine">${icon('plus')} Créer</button></div>
+        ${routines.length ? html`<div class="routine-grid">${routines.map((r, i) => html`<article class="routine-tile">
+            <button class="rt-main" data-act="${reorder ? '' : 'startr'}" data-id="${r.id}">
+              <span class="rt-name">${r.name}</span>
+              <small class="muted">${routineMeta(r)}</small>
+              ${thumbs(r.exercises)}
+            </button>
+            ${reorder ? html`<div class="rt-order"><button class="icon-btn sm" data-act="up" data-i="${i}" ${i ? '' : 'disabled'} aria-label="Monter">${icon('up')}</button>
+              <button class="icon-btn sm" data-act="down" data-i="${i}" ${i < routines.length - 1 ? '' : 'disabled'} aria-label="Descendre">${icon('down')}</button></div>`
+              : html`<div class="rt-actions"><button class="btn primary sm grow" data-act="startr" data-id="${r.id}">${icon('play')} Lancer</button>
+              <button class="icon-btn sm" data-act="rmenu" data-id="${r.id}" aria-label="Options">${icon('more')}</button></div>`}
+          </article>`)}</div>`
+          : html`<div class="card intro-card">
+            <h3>Prépare tes séances une seule fois</h3>
+            <p class="muted small">Crée tes séances types (ex. « Push », « Pull », « Jambes ») avec leurs exercices, le nombre de séries et le temps de repos. Ensuite : un tap pour lancer, et tu ne notes que tes charges et répétitions.</p>
+            <button class="btn primary block" data-act="newroutine">${icon('plus')} Créer ma première séance type</button>
+            <button class="btn ghost block" data-act="showprogs">Partir d’un modèle (PPL, 5×5, full body…)</button>
+          </div>`}
+        <div class="row gap">
+          <button class="btn grow" data-act="empty">${icon('play')} Séance libre</button>
+          <button class="btn ghost grow" data-act="past">${icon('calendar')} Séance déjà faite</button>
+        </div>
+        <button class="section-toggle" data-act="showprogs">${showProgs ? '▾' : '▸'} Modèles prêts à l’emploi <small class="muted">(${programs.length})</small></button>
+        ${showProgs ? programs.map((p) => html`<article class="card routine">
           <div class="row"><h3 class="grow">${p.name}</h3><span class="tag">${p.level}</span></div>
           <p class="muted small">${p.desc}</p>
           ${thumbs(p.exercises)}
           ${openProg === p.id ? html`<ul class="prog-list">${p.exercises.map((e) => html`<li><span class="grow">${e.superset ? '⇄ ' : ''}${e.name}</span><small>${e.sets.length} × ${e.type === 'time' ? e.sets[0].seconds + ' s' : e.sets[0].reps}</small></li>`)}</ul>` : ''}
-          <div class="row gap"><button class="btn grow" data-act="prog" data-i="${p.id}">${icon('play')} Lancer</button>
+          <div class="row gap"><button class="btn primary grow" data-act="progsave" data-i="${p.id}">${icon('copy')} Ajouter à mes séances</button>
           <button class="btn ghost" data-act="progview" data-i="${p.id}" aria-label="Détail">${icon(openProg === p.id ? 'up' : 'list')}</button>
-          <button class="btn ghost" data-act="progsave" data-i="${p.id}">${icon('copy')} Copier</button></div>
-        </article>`)}
+          <button class="btn ghost" data-act="prog" data-i="${p.id}" aria-label="Lancer sans enregistrer">${icon('play')}</button></div>
+        </article>`) : ''}
       </div>`.s;
   };
   render();
   await loadExercises();
   const progRoutine = (p) => ({ name: p.name, exercises: p.exercises.map((e) => ({ ...e, sets: e.sets.map((s) => ({ ...s, weight: '' })) })) });
+  const move = async (i, j) => {
+    [routines[i], routines[j]] = [routines[j], routines[i]];
+    render();
+    await api('/routines/reorder', { method: 'POST', body: { ids: routines.map((r) => r.id) } }).catch(toastError);
+  };
   delegate(el, {
     empty: () => { startWorkout(); go('#/log'); },
     past: () => { startWorkout({ past: true }); go('#/log'); },
     startr: (b) => { startWorkout({ routine: routines.find((r) => r.id === +b.dataset.id) }); go('#/log'); },
     newroutine: () => go('#/routine/new'),
+    showprogs: () => { showProgs = !showProgs; render(); },
+    reorder: () => { reorder = !reorder; render(); },
+    up: (b) => move(+b.dataset.i, +b.dataset.i - 1),
+    down: (b) => move(+b.dataset.i, +b.dataset.i + 1),
     prog: (b) => { startWorkout({ routine: progRoutine(programs[+b.dataset.i]) }); go('#/log'); },
     progview: (b) => { openProg = openProg === +b.dataset.i ? null : +b.dataset.i; render(); },
     progsave: async (b) => {
       const p = programs[+b.dataset.i];
       try {
-        await api('/routines', { method: 'POST', body: { name: p.name, exercises: p.exercises.map((e) => ({ exercise_id: e.exercise_id, rest: e.rest, superset: e.superset, sets: e.sets })) } });
-        toast('Ajouté à tes routines');
-        routines.splice(0, routines.length, ...(await api('/routines'))); render();
+        const r = await api('/routines', { method: 'POST', body: { name: p.name, exercises: p.exercises.map((e) => ({ exercise_id: e.exercise_id, rest: e.rest, superset: e.superset, sets: e.sets })) } });
+        toast('Ajoutée à tes séances types : ajuste-la si besoin');
+        go(`#/routine/${r.id}`);
       } catch (e) { toastError(e); }
     },
     rmenu: async (b) => {
       const r = routines.find((x) => x.id === +b.dataset.id);
       const v = await actionSheet(r.name, [
         { label: 'Modifier', value: 'edit', icon: 'edit' },
+        { label: 'Dupliquer', value: 'dup', icon: 'copy' },
         { label: 'Supprimer', value: 'del', icon: 'trash', danger: true }
       ]);
       if (v === 'edit') go(`#/routine/${r.id}`);
-      if (v === 'del' && await confirmBox(`Supprimer la routine « ${r.name} » ?`, { ok: 'Supprimer', danger: true })) {
+      if (v === 'dup') {
+        await api('/routines', { method: 'POST', body: { name: `${r.name} (copie)`.slice(0, 60), notes: r.notes, exercises: r.exercises } }).catch(toastError);
+        routines.splice(0, routines.length, ...(await api('/routines'))); render();
+      }
+      if (v === 'del' && await confirmBox(`Supprimer la séance type « ${r.name} » ? Tes séances déjà faites restent dans l’historique.`, { ok: 'Supprimer', danger: true })) {
         await api(`/routines/${r.id}`, { method: 'DELETE' });
         routines.splice(routines.indexOf(r), 1); render();
       }
@@ -735,24 +772,27 @@ export async function routineEditView(el, { go, params }) {
   if (!isNew) {
     const all = await api('/routines');
     const found = all.find((x) => x.id === +params[0]);
-    if (!found) { el.innerHTML = '<p class="page">Routine introuvable</p>'; return; }
+    if (!found) { el.innerHTML = '<p class="page">Séance type introuvable</p>'; return; }
     r = { name: found.name, notes: found.notes, exercises: found.exercises.map((e) => ({ exercise_id: e.exercise_id, rest: e.rest, notes: e.notes || '', superset: e.superset || null, sets: e.sets })) };
   }
   const render = () => {
     const letters = supersetLetters(r.exercises);
     el.innerHTML = html`
-      <header class="topbar"><button class="icon-btn" data-act="back" aria-label="Retour">${icon('back')}</button><h1>${isNew ? 'Nouvelle routine' : 'Modifier la routine'}</h1>
+      <header class="topbar"><button class="icon-btn" data-act="back" aria-label="Retour">${icon('back')}</button><h1>${isNew ? 'Nouvelle séance type' : 'Modifier la séance type'}</h1>
         <div class="topbar-actions"><button class="btn primary sm" data-act="save">Enregistrer</button></div></header>
       <div class="page stack">
-        <input class="title-input" data-name placeholder="Nom (ex. Push, Jambes…)" value="${r.name}" maxlength="60">
+        <input class="title-input" data-name placeholder="Nom (ex. Push, Jambes, Haut du corps…)" value="${r.name}" maxlength="60">
+        <p class="muted small">Choisis tes exercices, le nombre de séries, l’objectif de répétitions et ton temps de repos. Pendant la séance, ces objectifs s’affichent en grisé : tu ne notes que ce que tu as fait.</p>
         ${r.exercises.map((ex, i) => {
           const info = exerciseById(ex.exercise_id) || { name: '?', muscle: '' };
           const next = r.exercises[i + 1];
           return html`<section class="ex-card ${ex.superset ? 'ss' : ''}" data-i="${i}">
             ${ex.superset ? html`<div class="ss-label">Superset ${letters.get(ex.superset)}</div>` : ''}
             <div class="ex-head"><span class="ex-thumb-btn">${exThumb(info)}</span><div class="ex-title"><b>${info.name}</b><small>${info.muscle || ''}</small></div>
-            <button class="icon-btn" data-act="rm" aria-label="Retirer">${icon('trash')}</button></div>
-            <div class="set-head r"><span>Série</span><span>${info.type === 'time' ? 'Secondes' : 'kg (option.)'}</span><span>${info.type === 'time' ? '' : 'Reps'}</span><span></span></div>
+            ${i > 0 ? html`<button class="icon-btn sm" data-act="mv" data-d="-1" aria-label="Monter">${icon('up')}</button>` : ''}
+            ${i < r.exercises.length - 1 ? html`<button class="icon-btn sm" data-act="mv" data-d="1" aria-label="Descendre">${icon('down')}</button>` : ''}
+            <button class="icon-btn sm" data-act="rm" aria-label="Retirer">${icon('trash')}</button></div>
+            <div class="set-head r"><span>Série</span><span>${info.type === 'time' ? 'Objectif (s)' : 'kg (option.)'}</span><span>${info.type === 'time' ? '' : 'Objectif reps'}</span><span></span></div>
             ${ex.sets.map((s, j) => html`<div class="set-row r" data-j="${j}">
               <span class="set-kind k${s.kind}">${s.kind === 'N' ? j + 1 : KIND_LABEL[s.kind]}</span>
               ${info.type === 'time'
@@ -765,7 +805,8 @@ export async function routineEditView(el, { go, params }) {
           </section>`;
         })}
         <button class="btn block" data-act="add">${icon('plus')} Ajouter des exercices</button>
-        ${!isNew ? html`<button class="btn ghost block danger-text" data-act="del">Supprimer la routine</button>` : ''}
+        ${r.exercises.length ? html`<button class="btn primary block" data-act="save">Enregistrer la séance type</button>` : ''}
+        ${!isNew ? html`<button class="btn ghost block danger-text" data-act="del">Supprimer la séance type</button>` : ''}
       </div>`.s;
   };
   render();
@@ -784,6 +825,7 @@ export async function routineEditView(el, { go, params }) {
       render();
     },
     rm: (b) => { r.exercises.splice(+b.closest('[data-i]').dataset.i, 1); cleanSupersets(r); render(); },
+    mv: (b) => { const i = +b.closest('[data-i]').dataset.i, j = i + +b.dataset.d; [r.exercises[i], r.exercises[j]] = [r.exercises[j], r.exercises[i]]; cleanSupersets(r); render(); },
     addset: (b) => { const ex = exOf(b); const l = ex.sets[ex.sets.length - 1] || { kind: 'N', reps: 10 }; ex.sets.push({ ...l }); render(); },
     rmset: (b) => { exOf(b).sets.splice(+b.closest('[data-j]').dataset.j, 1); render(); },
     ss: (b) => {
@@ -795,18 +837,18 @@ export async function routineEditView(el, { go, params }) {
     },
     rest: async (b) => {
       const ex = exOf(b);
-      const v = await actionSheet('Temps de repos', [0, 30, 45, 60, 90, 120, 180, 240].map((s) => ({ label: s ? fmtClock(s) : 'Désactivé', value: String(s) })));
+      const v = await actionSheet('Temps de repos', [0, 30, 45, 60, 75, 90, 120, 150, 180, 240, 300].map((s) => ({ label: (s ? fmtClock(s) : 'Désactivé') + (s === ex.rest ? ' ✓' : ''), value: String(s) })));
       if (v !== null) { ex.rest = +v; render(); }
     },
     save: async () => {
       try {
         const body = { ...r, exercises: r.exercises.map((e) => ({ ...e, sets: e.sets.map((s) => ({ kind: s.kind, weight: +s.weight || 0, reps: +s.reps || 0, seconds: +s.seconds || 0 })) })) };
         if (isNew) await api('/routines', { method: 'POST', body }); else await api(`/routines/${params[0]}`, { method: 'PUT', body });
-        toast('Routine enregistrée'); go('#/start', true);
+        toast('Séance type enregistrée'); go('#/start', true);
       } catch (e) { toastError(e); }
     },
     del: async () => {
-      if (!(await confirmBox('Supprimer cette routine ?', { ok: 'Supprimer', danger: true }))) return;
+      if (!(await confirmBox('Supprimer cette séance type ?', { ok: 'Supprimer', danger: true }))) return;
       await api(`/routines/${params[0]}`, { method: 'DELETE' }); go('#/start', true);
     }
   });
