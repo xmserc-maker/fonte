@@ -145,6 +145,28 @@ test('amis : demande, acceptation, messagerie réservée aux amis', async () => 
   };
   assert.equal(await direct('carol'), 1);
   assert.equal(await direct('bob'), 0);
+  // réactions, aperçu de séance partagée, « vu », suppression
+  const mine = await rpc('alice', 'save_workout', { p: await workout(70, 8, { title: 'Partagée' }) });
+  const post = await rpc('alice', 'send_message', { p_conv: conv.id, p_body: '', p_workout: mine.id });
+  assert.equal(post.workout.title, 'Partagée');
+  assert.equal(post.workout.exercises[0].best_weight, 70);
+  const r1 = await rpc('carol', 'toggle_reaction', { p_message: post.id, p_emoji: '💪' });
+  assert.deepEqual(r1.reactions.map((r) => r.emoji), ['💪']);
+  const r2 = await rpc('carol', 'toggle_reaction', { p_message: post.id, p_emoji: '🔥' });
+  assert.deepEqual(r2.reactions.map((r) => r.emoji), ['🔥']);
+  assert.equal((await rpc('carol', 'toggle_reaction', { p_message: post.id, p_emoji: '🔥' })).reactions.length, 0);
+  await fails(rpc('bob', 'toggle_reaction', { p_message: post.id, p_emoji: '💪' }), /introuvable/);
+  await fails(rpc('carol', 'toggle_reaction', { p_message: post.id, p_emoji: '💩' }), /inconnue/);
+  await rpc('carol', 'conversation_read', { p_conv: conv.id });
+  const seen = await rpc('alice', 'conversation_get', { p_id: conv.id });
+  assert.equal(seen.reads[0].last_read_id, post.id);
+  // séance devenue privée : l'aperçu disparaît pour les autres
+  await rpc('alice', 'save_workout', { p: await workout(70, 8, { title: 'Partagée', visibility: 'private', started_at: mine.started_at }), p_id: mine.id });
+  const after = await rpc('carol', 'messages_list', { p_conv: conv.id });
+  assert.equal(after.find((m) => m.id === post.id).workout, null);
+  await fails(rpc('carol', 'delete_message', { p_id: post.id }), /tes messages/);
+  await rpc('alice', 'delete_message', { p_id: post.id });
+  assert.ok(!(await rpc('carol', 'messages_list', { p_conv: conv.id })).some((m) => m.id === post.id));
   // demande croisée = acceptation directe
   await rpc('bob', 'friend_request', { p_user: users.carol });
   assert.equal((await rpc('carol', 'friend_request', { p_user: users.bob })).friend, 'friends');

@@ -192,10 +192,19 @@ create table if not exists public.measurements (
   unique (user_id, kind, date)
 );
 
+-- Réactions aux messages : une par personne et par message
+create table if not exists public.message_reactions (
+  message_id bigint not null references public.messages(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  emoji text not null,
+  created_at bigint not null,
+  primary key (message_id, user_id)
+);
+
 -- ---------- Sécurité : tout fermé, sauf la lecture temps réel ----------
 do $$ declare t text; begin
   foreach t in array array['profiles','exercises','workouts','workout_exercises','sets','routines','follows','friendships',
-    'likes','comments','battles','conversations','conversation_members','messages','notifications','bodyweights','measurements'] loop
+    'likes','comments','battles','conversations','conversation_members','messages','notifications','bodyweights','measurements','message_reactions'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from anon, authenticated', t);
   end loop;
@@ -903,6 +912,9 @@ create or replace function public.conversation_json(p_id bigint, u uuid) returns
              from messages m join profiles p on p.id = m.user_id where m.conversation_id = c.id order by m.id desc limit 1),
     'unread', (select count(*) from messages m where m.conversation_id = c.id and m.user_id <> u
                and m.id > (select last_read_id from conversation_members where conversation_id = c.id and user_id = u)),
+    'my_last_read', (select last_read_id from conversation_members where conversation_id = c.id and user_id = u),
+    'reads', (select coalesce(jsonb_agg(jsonb_build_object('user_id', cm.user_id, 'last_read_id', cm.last_read_id)), '[]')
+              from conversation_members cm where cm.conversation_id = c.id and cm.user_id <> u),
     'last_message_at', c.last_message_at)
   from conversations c where c.id = p_id $$;
 
@@ -954,10 +966,48 @@ end $$;
 create or replace function public.conversation_leave(p_id bigint) returns void language sql security definer set search_path = public as $$
   delete from conversation_members where conversation_id = p_id and user_id = me() $$;
 
+-- Aperçu d'une séance partagée dans une discussion (« post »), seulement si le lecteur peut la voir
+create or replace function public.workout_card(p_id bigint, viewer uuid) returns jsonb language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('id', w.id, 'title', w.title, 'started_at', w.started_at, 'duration_s', w.duration_s, 'volume', w.volume,
+    'sets_count', w.sets_count, 'prs', jsonb_array_length(w.prs), 'user_id', w.user_id, 'display_name', u.display_name,
+    'liked', exists (select 1 from likes l where l.workout_id = w.id and l.user_id = viewer),
+    'likes', (select count(*) from likes l where l.workout_id = w.id),
+    'exercises', (select coalesce(jsonb_agg(x order by pos), '[]') from (
+        select we.position pos, jsonb_build_object('name', e.name, 'img', e.img, 'muscle', e.muscle, 'type', e.type,
+          'sets', (select count(*) from sets s where s.we_id = we.id and s.kind <> 'W'),
+          'best_weight', (select max(s.weight) from sets s where s.we_id = we.id and s.kind <> 'W'),
+          'best_reps', (select s.reps from sets s where s.we_id = we.id and s.kind <> 'W' order by s.weight desc, s.reps desc limit 1)) x
+        from workout_exercises we join exercises e on e.id = we.exercise_id where we.workout_id = w.id order by we.position limit 4) t),
+    'more', greatest(0, (select count(*) from workout_exercises where workout_id = w.id) - 4))
+  from workouts w join profiles u on u.id = w.user_id where w.id = p_id and can_see(w, viewer) $$;
+
 create or replace function public.message_json(p_id bigint) returns jsonb language sql stable security definer set search_path = public as $$
   select jsonb_build_object('id', m.id, 'conversation_id', m.conversation_id, 'user_id', m.user_id, 'body', m.body, 'workout_id', m.workout_id,
-    'battle_id', m.battle_id, 'created_at', m.created_at, 'display_name', p.display_name, 'username', p.username, 'color', p.color, 'workout_title', w.title)
+    'battle_id', m.battle_id, 'created_at', m.created_at, 'display_name', p.display_name, 'username', p.username, 'color', p.color, 'workout_title', w.title,
+    'workout', case when m.workout_id is null then null else workout_card(m.workout_id, auth.uid()) end,
+    'reactions', (select coalesce(jsonb_agg(jsonb_build_object('emoji', r.emoji, 'user_id', r.user_id) order by r.created_at), '[]') from message_reactions r where r.message_id = m.id))
   from messages m join profiles p on p.id = m.user_id left join workouts w on w.id = m.workout_id where m.id = p_id $$;
+
+create or replace function public.toggle_reaction(p_message bigint, p_emoji text) returns jsonb language plpgsql security definer set search_path = public as $$
+declare u uuid := me(); m messages;
+begin
+  select * into m from messages where id = p_message;
+  if m.id is null or not exists (select 1 from conversation_members where conversation_id = m.conversation_id and user_id = u) then raise exception 'Message introuvable'; end if;
+  if p_emoji not in ('💪', '🔥', '👏', '😂', '❤️', '😮') then raise exception 'Réaction inconnue'; end if;
+  if exists (select 1 from message_reactions where message_id = p_message and user_id = u and emoji = p_emoji) then
+    delete from message_reactions where message_id = p_message and user_id = u;
+  else
+    insert into message_reactions (message_id, user_id, emoji, created_at) values (p_message, u, p_emoji, now_ms())
+    on conflict (message_id, user_id) do update set emoji = excluded.emoji, created_at = excluded.created_at;
+  end if;
+  return message_json(p_message);
+end $$;
+
+create or replace function public.delete_message(p_id bigint) returns void language plpgsql security definer set search_path = public as $$
+begin
+  delete from messages where id = p_id and user_id = me();
+  if not found then raise exception 'Tu ne peux supprimer que tes messages'; end if;
+end $$;
 
 create or replace function public.messages_list(p_conv bigint, p_before bigint default null) returns jsonb language plpgsql stable security definer set search_path = public as $$
 declare u uuid := me();
@@ -1045,7 +1095,8 @@ do $$ declare f record; api text[] := array[
   'bodyweight_list','bodyweight_add','bodyweight_delete','measurements_list','measurement_add','measurement_delete',
   'search_users','profile','follows_list','toggle_follow','friends_list','friend_request','friend_respond','friend_remove','leaderboard',
   'notifications_list','notifications_read','conversations_list','conversation_open','conversation_get','conversation_leave',
-  'messages_list','message_get','send_message','conversation_read','battle_json','battle_create','battle_answer'];
+  'messages_list','message_get','send_message','conversation_read','battle_json','battle_create','battle_answer',
+  'toggle_reaction','delete_message'];
 begin
   for f in select p.oid::regprocedure as sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);

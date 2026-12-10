@@ -1,8 +1,9 @@
-import { html, $, $$, delegate, icon, avatar, timeAgo, fmtTime, fmtDate, debounce, cap, fmtVolume } from './util.js';
+import { html, $, $$, delegate, icon, avatar, timeAgo, fmtTime, fmtDate, debounce, cap, fmtVolume, fmtDuration, fmtNum } from './util.js';
 import { api, state, bus } from './api.js';
 import { backend } from './backend.js';
 import { topbar, loading, emptyState, toast, toastError, sheet, confirmBox, actionSheet } from './ui.js';
-import { friendBtn, friendAction } from './cards.js';
+import { friendBtn, friendAction, toggleLike } from './cards.js';
+import { exThumb } from './exinfo.js';
 import { battleResult, battleStats, BATTLE_METRICS, drawBattle, drawWorkout, shareCanvas } from './share.js';
 
 const convAvatar = (c) => (c.is_group
@@ -147,12 +148,52 @@ function battleBubble(b) {
   </a>`;
 }
 
+const REACTIONS = ['💪', '🔥', '👏', '😂', '❤️', '😮'];
+const dayLabel = (t) => {
+  const d = new Date(t), today = new Date();
+  const y = new Date(); y.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return 'Aujourd’hui';
+  if (d.toDateString() === y.toDateString()) return 'Hier';
+  return cap(fmtDate(t, { weekday: 'long', day: 'numeric', month: 'long', ...(d.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) }));
+};
+
+// Séance envoyée en « post » : vraie carte avec stats, exercices et actions
+function postCard(m, mine) {
+  const w = m.workout;
+  if (!w) return html`<div class="msg-workout gone">🏋️ <span><b>${m.workout_title || 'Séance'}</b><small>Séance plus disponible</small></span></div>`;
+  return html`<div class="post-card">
+    <a class="post-head" href="#/w/${w.id}">
+      <span class="post-kicker">🏋️ ${mine ? 'Ta séance' : `Séance de ${w.display_name}`} · ${fmtDate(w.started_at, { weekday: 'short', day: 'numeric', month: 'short' })}</span>
+      <b>${w.title}</b>
+    </a>
+    <div class="post-stats"><span><small>Durée</small>${fmtDuration(w.duration_s)}</span><span><small>Volume</small>${fmtVolume(w.volume)}</span><span><small>Séries</small>${w.sets_count}</span>
+      ${w.prs ? html`<span class="gold"><small>Records</small>🏆 ${w.prs}</span>` : ''}</div>
+    <ul class="post-ex">${w.exercises.map((e) => html`<li>${exThumb(e, 'xs')}<span class="grow ellipsis">${e.name}</span>
+      <small>${e.sets}× ${e.type === 'time' ? '' : e.best_weight ? `${fmtNum(e.best_weight)} kg × ${e.best_reps}` : `${e.best_reps} reps`}</small></li>`)}
+      ${w.more ? html`<li class="muted small">+ ${w.more} exercice${w.more > 1 ? 's' : ''}</li>` : ''}</ul>
+    <div class="post-actions">
+      <button class="react ${w.liked ? 'on' : ''}" data-act="like" data-id="${w.id}" aria-label="Respect"><i class="flex-emoji">💪</i><span>${w.likes || ''}</span></button>
+      <a class="post-btn" href="#/w/${w.id}">Voir</a>
+      ${!mine ? html`<button class="post-btn battle" data-act="challenge" data-uid="${w.user_id}">⚔️ Défier</button>` : ''}
+    </div>
+  </div>`;
+}
+
+const reactionChips = (m) => {
+  if (!m.reactions || !m.reactions.length) return '';
+  const counts = new Map();
+  for (const r of m.reactions) counts.set(r.emoji, (counts.get(r.emoji) || 0) + 1);
+  const minePick = m.reactions.find((r) => r.user_id === state.me.id)?.emoji;
+  return html`<div class="reactions">${[...counts].map(([e, n]) => html`<button class="reaction ${e === minePick ? 'on' : ''}" data-act="react" data-e="${e}">${e}${n > 1 ? html`<small>${n}</small>` : ''}</button>`)}</div>`;
+};
+
 export async function chatView(el, { go, params }) {
   const id = +params[0];
   let conv;
   try { conv = await api(`/conversations/${id}`); } catch (e) { el.innerHTML = html`${topbar('Discussion', { back: true })}${emptyState('Discussion introuvable', e.message)}`.s; delegate(el, { back: () => history.back() }); return; }
   let messages = await api(`/conversations/${id}/messages`);
   let hasMore = messages.length === 50;
+  const firstUnread = (messages.find((m) => m.user_id !== state.me.id && m.id > (conv.my_last_read || 0)) || {}).id || null;
   await Promise.all([...new Set(messages.filter((m) => m.battle_id).map((m) => m.battle_id))].map((b) => getBattle(b, true).catch(() => null)));
 
   el.classList.add('chat-page');
@@ -170,31 +211,51 @@ export async function chatView(el, { go, params }) {
     </form>`.s;
   const box = $('[data-msgs]', el);
   const input = $('[data-input]', el);
+  const GAP = 5 * 60000;
 
-  const bubble = (m, prev) => {
+  // « Vu » : dernier message à moi lu par l'autre (ou par N membres d'un groupe)
+  const seenLabel = (m) => {
+    const readers = (conv.reads || []).filter((r) => r.last_read_id >= m.id);
+    if (!readers.length) return '';
+    return conv.is_group ? `Vu par ${readers.length}` : 'Vu';
+  };
+
+  const bubble = (m, prev, next, lastMine) => {
     const mine = m.user_id === state.me.id;
     const newDay = !prev || new Date(prev.created_at).toDateString() !== new Date(m.created_at).toDateString();
-    const grouped = !newDay && prev && prev.user_id === m.user_id && m.created_at - prev.created_at < 5 * 60000;
+    const grouped = !newDay && prev && prev.user_id === m.user_id && m.created_at - prev.created_at < GAP;
+    const endOfGroup = !next || next.user_id !== m.user_id || next.created_at - m.created_at >= GAP || new Date(next.created_at).toDateString() !== new Date(m.created_at).toDateString();
     const b = m.battle_id && battleCache.get(m.battle_id);
-    return html`${newDay ? html`<div class="day-sep">${cap(fmtDate(m.created_at, { weekday: 'long', day: 'numeric', month: 'long' }))}</div>` : ''}
+    const seen = mine && m.id === lastMine ? seenLabel(m) : '';
+    return html`${newDay ? html`<div class="day-sep">${dayLabel(m.created_at)}</div>` : ''}
+      ${m.id === firstUnread ? html`<div class="unread-sep"><span>Nouveaux messages</span></div>` : ''}
       <div class="msg ${mine ? 'mine' : ''} ${grouped ? 'grouped' : ''}" data-mid="${m.id}">
         ${!mine && conv.is_group && !grouped ? html`<small class="msg-author">${m.display_name}</small>` : ''}
         ${b ? battleBubble(b) : m.battle_id ? html`<a class="msg-workout" href="#/battle/${m.battle_id}">⚔️ <span><b>Battle</b><small>Voir ›</small></span></a>` : ''}
-        ${m.workout_id ? html`<a class="msg-workout" href="#/w/${m.workout_id}">🏋️ <span><b>${m.workout_title || 'Séance'}</b><small>Voir la séance ›</small></span></a>` : ''}
+        ${m.workout_id ? postCard(m, mine) : ''}
         ${m.body ? html`<p class="bubble">${m.body}</p>` : ''}
-        <small class="msg-time">${fmtTime(m.created_at)}</small>
+        ${reactionChips(m)}
+        ${endOfGroup || seen ? html`<small class="msg-time">${fmtTime(m.created_at)}${seen ? html` · <b class="seen">${seen}</b>` : ''}</small>` : ''}
       </div>`;
   };
   const render = (keepScroll = false) => {
     const before = box.scrollHeight - box.scrollTop;
+    const lastMine = [...messages].reverse().find((m) => m.user_id === state.me.id)?.id;
     box.innerHTML = html`${hasMore ? html`<button class="btn ghost sm center-btn" data-act="older">Messages plus anciens</button>` : ''}
-      ${messages.length ? messages.map((m, i) => bubble(m, messages[i - 1])) : html`<p class="muted small center pad">Dites bonjour 👋 Envoie une séance ou un défi avec le bouton +.</p>`}`.s;
+      ${messages.length ? messages.map((m, i) => bubble(m, messages[i - 1], messages[i + 1], lastMine))
+        : html`<div class="chat-empty"><p class="muted small center">Dites bonjour 👋</p>
+          <div class="chips wrap center">${['Salut ! 👋', 'On s’entraîne ensemble ?', 'Bien la séance ! 💪'].map((t) => html`<button class="chip" data-act="quick" data-t="${t}">${t}</button>`)}</div>
+          <p class="muted small center">Le bouton + envoie une séance ou un défi.</p></div>`}`.s;
     if (keepScroll) box.scrollTop = box.scrollHeight - before;
+    else if (firstUnread && !render.done) { const u = $('.unread-sep', box); if (u) box.scrollTop = u.offsetTop - 60; else box.scrollTop = box.scrollHeight; }
     else box.scrollTop = box.scrollHeight;
+    render.done = true;
   };
   render();
-  api(`/conversations/${id}/read`, { method: 'POST' }).then(() => bus.emit('badges-refresh')).catch(() => {});
+  const markRead = () => api(`/conversations/${id}/read`, { method: 'POST' }).then(() => bus.emit('badges-refresh')).catch(() => {});
+  markRead();
 
+  const replaceMsg = (m) => { const i = messages.findIndex((x) => x.id === m.id); if (i >= 0) messages[i] = m; render(true); };
   const push = async (m) => {
     if (messages.some((x) => x.id === m.id)) return;
     if (m.battle_id) await getBattle(m.battle_id, true).catch(() => null);
@@ -204,6 +265,54 @@ export async function chatView(el, { go, params }) {
     if (!body.trim() && !extra.workout_id) return;
     try { await push(await api(`/conversations/${id}/messages`, { method: 'POST', body: { body, ...extra } })); } catch (e) { toastError(e); }
   };
+  const react = async (mid, emoji) => {
+    try { replaceMsg(await api(`/messages/${mid}/react`, { method: 'POST', body: { emoji } })); if (navigator.vibrate) navigator.vibrate(15); } catch (e) { toastError(e); }
+  };
+  const msgMenu = (mid) => {
+    const m = messages.find((x) => x.id === mid);
+    if (!m) return;
+    const mine = m.user_id === state.me.id;
+    sheet('', html`<div class="stack">
+      <div class="reaction-bar">${REACTIONS.map((e) => html`<button data-act="pick" data-e="${e}" aria-label="Réagir ${e}">${e}</button>`)}</div>
+      <div class="action-list">
+        ${m.body ? html`<button class="action-item" data-act="copy">${icon('copy')}<span>Copier le texte</span></button>` : ''}
+        ${m.workout_id ? html`<a class="action-item" href="#/w/${m.workout_id}" data-act="close">${icon('dumbbell')}<span>Voir la séance</span></a>` : ''}
+        ${mine ? html`<button class="action-item danger" data-act="del">${icon('trash')}<span>Supprimer le message</span></button>` : ''}
+      </div></div>`, (sh, close) => {
+      delegate(sh, {
+        pick: (b) => { close(); react(mid, b.dataset.e); },
+        copy: async () => { close(); try { await navigator.clipboard.writeText(m.body); toast('Copié'); } catch { /* */ } },
+        del: async () => {
+          close();
+          if (!(await confirmBox('Supprimer ce message pour tout le monde ?', { ok: 'Supprimer', danger: true }))) return;
+          try { await api(`/messages/${mid}`, { method: 'DELETE' }); messages = messages.filter((x) => x.id !== mid); render(true); } catch (e) { toastError(e); }
+        }
+      });
+    });
+  };
+
+  // Appui long → menu ; double-tap → 💪
+  let pressTimer = null, pressXY = null, lastTap = { id: null, t: 0 };
+  box.addEventListener('pointerdown', (e) => {
+    const msg = e.target.closest('[data-mid]');
+    if (!msg || e.target.closest('a, button')) return;
+    pressXY = [e.clientX, e.clientY];
+    pressTimer = setTimeout(() => { pressTimer = null; if (navigator.vibrate) navigator.vibrate(20); msgMenu(+msg.dataset.mid); }, 450);
+  });
+  const cancelPress = () => { clearTimeout(pressTimer); pressTimer = null; };
+  box.addEventListener('pointermove', (e) => { if (pressTimer && pressXY && Math.hypot(e.clientX - pressXY[0], e.clientY - pressXY[1]) > 10) cancelPress(); });
+  box.addEventListener('pointerup', cancelPress);
+  box.addEventListener('pointercancel', cancelPress);
+  box.addEventListener('scroll', cancelPress, { passive: true });
+  box.addEventListener('contextmenu', (e) => { const msg = e.target.closest('[data-mid]'); if (msg) { e.preventDefault(); cancelPress(); msgMenu(+msg.dataset.mid); } });
+  box.addEventListener('click', (e) => {
+    const msg = e.target.closest('[data-mid]');
+    if (!msg || e.target.closest('a, button')) return;
+    const now = Date.now();
+    if (lastTap.id === msg.dataset.mid && now - lastTap.t < 320) { lastTap = { id: null, t: 0 }; react(+msg.dataset.mid, '💪'); }
+    else lastTap = { id: msg.dataset.mid, t: now };
+  });
+
   $('[data-form]', el).addEventListener('submit', (e) => {
     e.preventDefault();
     const v = input.value;
@@ -237,8 +346,10 @@ export async function chatView(el, { go, params }) {
       const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
       if (m.battle_id) await getBattle(m.battle_id, true).catch(() => null);
       messages.push(m);
+      // l'autre vient d'écrire : il a donc lu jusqu'ici
+      if (m.user_id !== state.me.id) conv.reads = (conv.reads || []).map((r) => (r.user_id === m.user_id ? { ...r, last_read_id: m.id } : r));
       render(!atBottom);
-      if (document.visibilityState === 'visible') api(`/conversations/${id}/read`, { method: 'POST' }).then(() => bus.emit('badges-refresh')).catch(() => {});
+      if (document.visibilityState === 'visible') markRead();
     })
   ];
 
@@ -250,6 +361,10 @@ export async function chatView(el, { go, params }) {
       messages = older.concat(messages);
       render(true);
     },
+    quick: (b) => send(b.dataset.t),
+    react: (b) => react(+b.closest('[data-mid]').dataset.mid, b.dataset.e),
+    like: async (b) => { await toggleLike(b); },
+    challenge: (b) => startBattle(b.dataset.uid),
     attach: async () => {
       const v = await actionSheet('Envoyer', [
         { label: 'Une de mes séances (post)', value: 'post', icon: 'dumbbell' },
@@ -273,7 +388,7 @@ export async function chatView(el, { go, params }) {
       }
     }
   });
-  return () => { offs.forEach((f) => f()); typing.close(); el.classList.remove('chat-page'); clearTimeout(typingTimer); };
+  return () => { offs.forEach((f) => f()); typing.close(); el.classList.remove('chat-page'); clearTimeout(typingTimer); cancelPress(); };
 }
 
 function membersSheet(conv) {

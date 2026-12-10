@@ -109,6 +109,8 @@ const routes = [
   ['GET', /^\/conversations\/(\d+)\/messages$/, (m, q) => rpc('messages_list', { p_conv: +m[1], p_before: num(q.get('before')) })],
   ['POST', /^\/conversations\/(\d+)\/messages$/, (m, q, b) => rpc('send_message', { p_conv: +m[1], p_body: b.body || '', p_workout: num(b.workout_id), p_battle: num(b.battle_id) })],
   ['POST', /^\/conversations\/(\d+)\/read$/, (m) => rpc('conversation_read', { p_conv: +m[1] })],
+  ['POST', /^\/messages\/(\d+)\/react$/, (m, q, b) => rpc('toggle_reaction', { p_message: +m[1], p_emoji: b.emoji })],
+  ['DELETE', /^\/messages\/(\d+)$/, (m) => rpc('delete_message', { p_id: +m[1] })],
 
   ['POST', /^\/battles$/, (m, q, b) => rpc('battle_create', { p_workout: +b.workout_id, p_opponent: b.opponent })],
   ['GET', /^\/battles\/(\d+)$/, (m) => rpc('battle_json', { p_id: +m[1] })],
