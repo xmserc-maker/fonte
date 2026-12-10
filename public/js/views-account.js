@@ -192,7 +192,24 @@ export function settingsView(el, { go, logout }) {
 }
 
 // Aperçu avant import : rien n'est envoyé tant que l'utilisateur n'a pas confirmé
-function importPreview(parsed, visibility) {
+// Choisir un fichier (CSV ou .fonte.json) puis afficher l'aperçu, utilisable depuis n'importe quel écran
+export function pickImportFile(visibility = 'private') {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.csv,.json,text/csv,application/json';
+  input.addEventListener('change', async () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    try {
+      const parsed = parseImportFile(await file.text());
+      if (!parsed.workouts.length && !parsed.routines.length && !parsed.bodyScans.length) { toast('Aucune donnée trouvée dans ce fichier', 'err'); return; }
+      importPreview(parsed, visibility);
+    } catch (err) { toastError(err); }
+  });
+  input.click();
+}
+
+export function importPreview(parsed, visibility) {
   const ws = parsed.workouts;
   const sets = ws.reduce((n, w) => n + w.exercises.reduce((m, e) => m + e.sets.length, 0), 0);
   const vol = ws.reduce((n, w) => n + w.exercises.reduce((m, e) => m + e.sets.reduce((k, s) => k + (s.kind !== 'W' ? s.weight * s.reps : 0), 0), 0), 0);

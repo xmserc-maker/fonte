@@ -4,6 +4,7 @@ import { api } from './api.js';
 import { sheet, toast, toastError, confirmBox } from './ui.js';
 import { lineChart } from './charts.js';
 import { bodyMap } from './body.js';
+import { pickImportFile } from './views-account.js';
 
 // good : sens souhaitable d'une évolution (up, down) ou neutre (null)
 export const METRICS = [
@@ -101,7 +102,8 @@ export async function bodyScanSection(box) {
       box.innerHTML = html`<div class="card scan-empty">
         <h3>Analyse corporelle</h3>
         <p class="muted small">Tu passes sur une machine d’analyse (Visbody, InBody…) ? Ajoute tes résultats ici pour suivre muscle, graisse, eau et métabolisme dans le temps.</p>
-        <button class="btn primary" data-act="scanadd">${icon('plus')} Ajouter une analyse</button></div>`.s;
+        <div class="row gap"><button class="btn primary grow" data-act="scanimport">${icon('download')} Importer un fichier</button>
+        <button class="btn grow" data-act="scanadd">${icon('plus')} Saisir</button></div></div>`.s;
       return;
     }
     const s = scans[sel], c = cmp >= 0 ? scans[cmp] : null;
@@ -217,13 +219,16 @@ export async function bodyScanSection(box) {
       const m = BY_KEY[k], x = scans[sel].metrics[k];
       infoSheet(m.label, m.info, x && x.l !== undefined ? html`<div class="card small">Pour toi, la plage normale va de <b>${fmtV(m, x.l)}</b> à <b>${fmtV(m, x.h)} ${m.unit}</b>. Tu es à <b>${fmtV(m, x.v)}</b> : ${STATUS_LABEL[statusOf(x)].toLowerCase()}.</div>` : '');
     },
+    scanimport: () => pickImportFile(),
     scanadd: () => scanForm(scans[scans.length - 1], async () => { scans = await api('/body-scans'); sel = scans.length - 1; cmp = sel - 1; draw(); }),
     scanmenu: async () => {
       const { actionSheet } = await import('./ui.js');
       const v = await actionSheet('Analyse du ' + dateShort(scans[sel].date), [
+        { label: 'Importer un fichier (.fonte.json)', value: 'import', icon: 'download' },
         { label: 'Ajouter une analyse', value: 'add', icon: 'plus' },
         { label: 'Supprimer cette analyse', value: 'del', icon: 'trash', danger: true }
       ]);
+      if (v === 'import') return pickImportFile();
       if (v === 'add') scanForm(scans[scans.length - 1], async () => { scans = await api('/body-scans'); sel = scans.length - 1; cmp = sel - 1; draw(); });
       if (v === 'del' && await confirmBox(`Supprimer l’analyse du ${dateShort(scans[sel].date)} ?`, { ok: 'Supprimer', danger: true })) {
         await api(`/body-scans/${scans[sel].id}`, { method: 'DELETE' }).catch(toastError);
