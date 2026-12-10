@@ -20,14 +20,14 @@ function autoTitle(date = new Date()) {
   return `Séance ${moment}`;
 }
 
-export function startWorkout({ routine = null, exercises = [], past = false } = {}) {
+export function startWorkout({ routine = null, exercises = [], past = false, at = null, duration = null } = {}) {
   const w = {
     client_id: uid(),
     title: routine ? routine.name : past ? 'Séance' : autoTitle(),
     notes: '',
-    started_at: past ? Date.now() - 3600000 : Date.now(),
+    started_at: past ? at || Date.now() - 3600000 : Date.now(),
     past,
-    duration_s: past ? 3600 : undefined,
+    duration_s: past ? duration || 3600 : undefined,
     routine_id: routine ? routine.id ?? null : null,
     exercises: (routine ? routine.exercises : exercises).map((ex) => ({
       id: uid(),
@@ -268,12 +268,13 @@ export async function logView(el, { go }) {
       <button class="ex-rest" data-act="resttime">${icon('timer')} Repos ${ex.rest ? fmtClock(ex.rest) : 'désactivé'}</button>
       <div class="set-head"><span>Série</span><span>Précédent</span><span>${isTime ? 'Secondes' : info.type === 'bodyweight' ? '+kg' : 'kg'}</span><span>${isTime ? '+kg' : 'Reps'}</span><span></span></div>
       ${ex.sets.map((s, i) => setRow(ex, s, i, info))}
-      <div class="row gap"><button class="add-set grow" data-act="addset">${icon('plus')} Série</button>
+      <div class="row gap">${(w.past || w.edit_id) && ex.sets.some((s) => !s.done) ? html`<button class="add-set validate-all" data-act="doneall">${icon('check')} Tout valider</button>` : ''}
+      <button class="add-set grow" data-act="addset">${icon('plus')} Série</button>
       ${info.type === 'weight' && !ex.sets.some((s) => s.kind === 'W') ? html`<button class="add-set" data-act="warmup">🔥 Échauffement</button>` : ''}</div>
     </section>`;
   };
 
-  const headerLabel = () => (w.edit_id ? 'Modification' : w.past ? 'Séance passée' : 'En cours');
+  const headerLabel = () => (w.edit_id ? 'Modification' : w.past ? new Date(w.started_at).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' }) : 'En cours');
   const render = () => {
     const st = stats();
     el.innerHTML = html`
@@ -401,6 +402,23 @@ export async function logView(el, { go }) {
       if (!prev) return;
       s.weight = String(prev.weight || ''); s.reps = String(prev.reps || ''); s.seconds = String(prev.seconds || '');
       save(); rerenderCard(ex);
+    },
+    // Séance passée : valide toutes les séries d'un coup avec les valeurs tapées ou proposées (objectif, dernière fois)
+    doneall: (b) => {
+      const { ex, info } = ctx(b);
+      const prevs = previous[ex.exercise_id] || [];
+      let missing = 0;
+      ex.sets.forEach((s, i) => {
+        if (s.done) return;
+        const prev = prevs[i];
+        const above = ex.sets[i - 1];
+        const pick = (f, t) => (s[f] !== '' ? s[f] : f === 'weight' && above && above.done && above.weight !== '' ? above.weight : t ? String(t) : prev && prev[f] ? String(prev[f]) : '');
+        s.weight = pick('weight', s.tWeight); s.reps = pick('reps', s.tReps); s.seconds = pick('seconds', s.tSeconds);
+        if (info.type === 'weight' && s.weight === '') s.weight = '0';
+        if (info.type === 'time' ? +s.seconds > 0 : +s.reps > 0) s.done = true; else missing++;
+      });
+      save(); rerenderCard(ex); refreshStats();
+      if (missing) toast(missing + ' série(s) sans répétitions : complète-les', 'err');
     },
     apply: (b) => {
       const { ex, info } = ctx(b);
@@ -727,7 +745,7 @@ export async function startView(el, { go }) {
   };
   delegate(el, {
     empty: () => { startWorkout(); go('#/log'); },
-    past: () => { startWorkout({ past: true }); go('#/log'); },
+    past: () => pastSheet(routines, go),
     startr: (b) => { startWorkout({ routine: routines.find((r) => r.id === +b.dataset.id) }); go('#/log'); },
     newroutine: () => go('#/routine/new'),
     showprogs: () => { showProgs = !showProgs; render(); },
@@ -748,10 +766,12 @@ export async function startView(el, { go }) {
       const r = routines.find((x) => x.id === +b.dataset.id);
       const v = await actionSheet(r.name, [
         { label: 'Modifier', value: 'edit', icon: 'edit' },
+        { label: 'Noter comme déjà faite', value: 'past', icon: 'calendar' },
         { label: 'Dupliquer', value: 'dup', icon: 'copy' },
         { label: 'Supprimer', value: 'del', icon: 'trash', danger: true }
       ]);
       if (v === 'edit') go(`#/routine/${r.id}`);
+      if (v === 'past') return pastSheet(routines, go, r);
       if (v === 'dup') {
         await api('/routines', { method: 'POST', body: { name: `${r.name} (copie)`.slice(0, 60), notes: r.notes, exercises: r.exercises } }).catch(toastError);
         routines.splice(0, routines.length, ...(await api('/routines'))); render();
@@ -761,6 +781,39 @@ export async function startView(el, { go }) {
         routines.splice(routines.indexOf(r), 1); render();
       }
     }
+  });
+}
+
+// Séance déjà faite : date en un tap, puis la séance type (ou libre)
+function pastSheet(routines, go, preset = null) {
+  const local = (t) => { const d = new Date(t); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+  const today = local(Date.now());
+  sheet('Noter une séance déjà faite', html`<div class="stack">
+    <div class="chips wrap" data-days>${[['Aujourd’hui', 0], ['Hier', 1], ['Avant-hier', 2]].map(([l, n], i) => html`<button class="chip ${i ? '' : 'on'}" data-act="day" data-v="${local(Date.now() - n * 86400000)}">${l}</button>`)}</div>
+    <div class="row gap">
+      <label class="field grow"><span>Date</span><input class="input" type="date" data-date value="${today}" max="${today}"></label>
+      <label class="field"><span>Heure</span><input class="input" type="time" data-time value="${store.get('pastTime', '18:00')}"></label>
+      <label class="field"><span>Durée (min)</span><input class="input" data-dur inputmode="numeric" value="${store.get('pastDur', 60)}"></label>
+    </div>
+    <div class="list-label">Quelle séance ?</div>
+    ${routines.map((r) => html`<button class="user-row pick ${preset && preset.id === r.id ? 'sel' : ''}" data-act="pick" data-id="${r.id}"><span class="grow"><b>${r.name}</b><small>${routineMeta(r)}</small></span>${icon('play')}</button>`)}
+    <button class="user-row pick" data-act="pick" data-id=""><span class="grow"><b>Séance libre</b><small>Choisis les exercices toi-même</small></span>${icon('play')}</button>
+  </div>`, (el, close) => {
+    const dateIn = $('[data-date]', el);
+    delegate(el, {
+      day: (b) => { dateIn.value = b.dataset.v; $$('[data-days] .chip', el).forEach((c) => c.classList.toggle('on', c === b)); },
+      pick: (b) => {
+        const time = $('[data-time]', el).value || '18:00';
+        const dur = Math.max(1, +$('[data-dur]', el).value || 60);
+        store.set('pastTime', time); store.set('pastDur', dur);
+        const at = new Date(dateIn.value + 'T' + time + ':00').getTime();
+        if (!at || at > Date.now() + 60000) { toast('Choisis une date passée', 'err'); return; }
+        const routine = b.dataset.id ? routines.find((r) => r.id === +b.dataset.id) : null;
+        startWorkout({ routine, past: true, at, duration: dur * 60 });
+        close(); go('#/log');
+      }
+    });
+    dateIn.addEventListener('change', () => $$('[data-days] .chip', el).forEach((c) => c.classList.toggle('on', c.dataset.v === dateIn.value)));
   });
 }
 

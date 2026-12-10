@@ -153,38 +153,76 @@ async function programs() {
   }));
 }
 
-// Import Strong / Hevy / Fonte : lecture du CSV ici, noms d'exercices reconnus (français ou anglais), création des inconnus
-async function importHistory({ csv, unit, visibility }) {
-  let parsed;
-  try { parsed = importCsv(csv, unit === 'lb' ? 0.45359237 : 1); } catch (e) { throw new BackendError(e.message); }
+// Lecture d'un fichier d'import : CSV (Strong, Hevy, export Fonte) ou carnet converti (.fonte.json)
+export function parseImportFile(text, unit = 'kg') {
+  const t = text.replace(/^\ufeff/, '').trim();
+  if (t.startsWith('{')) {
+    let j;
+    try { j = JSON.parse(t); } catch { throw new BackendError('Fichier illisible (JSON invalide)'); }
+    if (j.format !== 'fonte' || !Array.isArray(j.workouts)) throw new BackendError('Ce fichier n’est pas un fichier d’import Fonte');
+    const workouts = j.workouts.map((w) => ({
+      title: String(w.title || 'Séance'), notes: String(w.notes || ''),
+      started_at: Number(w.started_at) || new Date(`${w.date}T${w.time || '18:00'}:00`).getTime(),
+      duration_s: Number(w.duration_s) || 0, visibility: w.visibility,
+      exercises: (w.exercises || []).map((e) => ({ name: String(e.name), notes: String(e.notes || ''), superset: e.superset || null,
+        sets: (e.sets || []).map((s) => ({ kind: s.kind || 'N', weight: Number(s.weight) || 0, reps: Number(s.reps) || 0, seconds: Number(s.seconds) || 0, rpe: s.rpe ?? null })) }))
+    })).filter((w) => Number.isFinite(w.started_at) && w.exercises.length).sort((x, y) => x.started_at - y.started_at);
+    return { format: 'Fonte', workouts, routines: Array.isArray(j.routines) ? j.routines : [] };
+  }
+  try {
+    const p = importCsv(t, unit === 'lb' ? 0.45359237 : 1);
+    return { format: p.format, workouts: p.workouts, routines: [] };
+  } catch (e) { throw new BackendError(e.message); }
+}
+
+// Import : noms d'exercices reconnus (français ou anglais), inconnus créés, séances types ajoutées si absentes
+async function importHistory({ parsed, visibility }) {
   const all = await loadExercises(true);
-  const norm = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const norm = (s) => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const index = new Map();
   for (const e of all) {
     index.set(norm(e.name), e.id);
     for (const a of e.aliases || []) if (!index.has(norm(a))) index.set(norm(a), e.id);
   }
   let created = 0;
-  for (const w of parsed.workouts) {
-    for (const ex of w.exercises) {
-      const k = norm(ex.name);
-      if (!index.has(k)) {
-        const type = ex.sets.every((s) => !s.reps && s.seconds) ? 'time' : 'weight';
-        const e = await rpc('create_exercise', { p: { name: ex.name.slice(0, 60), muscle: 'Corps entier', equipment: 'Autre', type } });
-        index.set(k, e.id); created++;
-      }
-      ex.exercise_id = index.get(k);
+  const idOf = async (name, sets) => {
+    const k = norm(name);
+    if (!index.has(k)) {
+      const type = sets.length && sets.every((s) => !s.reps && s.seconds) ? 'time' : 'weight';
+      const e = await rpc('create_exercise', { p: { name: String(name).slice(0, 60), muscle: 'Corps entier', equipment: 'Autre', type } });
+      index.set(k, e.id); created++;
     }
+    return index.get(k);
+  };
+  for (const w of parsed.workouts) for (const ex of w.exercises) ex.exercise_id = await idOf(ex.name, ex.sets);
+  // une visibilité par séance (fichier Fonte) sinon celle choisie
+  const groups = new Map();
+  for (const w of parsed.workouts) {
+    const vis = ['public', 'followers', 'private'].includes(w.visibility) ? w.visibility : visibility || 'private';
+    if (!groups.has(vis)) groups.set(vis, []);
+    groups.get(vis).push({ title: w.title, notes: w.notes, started_at: w.started_at, duration_s: w.duration_s,
+      exercises: w.exercises.map((e) => ({ exercise_id: e.exercise_id, notes: e.notes, superset: e.superset || null, sets: e.sets })) });
   }
   let imported = 0, skipped = 0;
-  const list = parsed.workouts.map((w) => ({ title: w.title, notes: w.notes, started_at: w.started_at, duration_s: w.duration_s,
-    exercises: w.exercises.map((e) => ({ exercise_id: e.exercise_id, notes: e.notes, sets: e.sets })) }));
-  for (let i = 0; i < list.length; i += 100) {
-    const r = await rpc('import_workouts', { p_list: list.slice(i, i + 100), p_visibility: visibility || 'private' });
-    imported += r.imported; skipped += r.skipped;
+  for (const [vis, list] of groups) {
+    for (let i = 0; i < list.length; i += 100) {
+      const r = await rpc('import_workouts', { p_list: list.slice(i, i + 100), p_visibility: vis });
+      imported += r.imported; skipped += r.skipped;
+    }
+  }
+  let routines = 0;
+  if (parsed.routines.length) {
+    const existing = new Set((await rpc('routines_list')).map((r) => norm(r.name)));
+    for (const r of parsed.routines) {
+      if (existing.has(norm(r.name))) continue;
+      const exercises = [];
+      for (const e of r.exercises || []) exercises.push({ exercise_id: await idOf(e.name, e.sets || []), rest: e.rest ?? 90, notes: e.notes || '', superset: e.superset || null, sets: e.sets || [] });
+      await rpc('routine_save', { p: { name: r.name, notes: r.notes || '', exercises } });
+      routines++;
+    }
   }
   state.exercises = null;
-  return { format: parsed.format, imported, skipped, created };
+  return { format: parsed.format, imported, skipped, created, routines };
 }
 
 // ---------- File d'envoi hors-ligne des séances ----------

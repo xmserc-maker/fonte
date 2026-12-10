@@ -649,3 +649,6 @@ a.tab { display: inline-flex; align-items: center; gap: 6px; }
 .bc-result span { color: var(--muted); }
 .friend-chip { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; width: 78px; font-size: 12px; font-weight: 650; }
 .friend-chip span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.add-set.validate-all { color: var(--accent); background: var(--accent-soft); }
+.import-list { max-height: 40vh; overflow-y: auto; border-top: 1px solid var(--line); }
+.import-list small { white-space: normal; }

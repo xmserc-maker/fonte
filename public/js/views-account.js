@@ -1,7 +1,8 @@
 import { html, $, delegate, icon, avatar, store } from './util.js';
-import { api, state, loadMe } from './api.js';
+import { api, state, loadMe, parseImportFile, bus } from './api.js';
 import { initBackend, backend, mode as backendMode } from './backend.js';
-import { topbar, toast, toastError, confirmBox, promptBox } from './ui.js';
+import { topbar, toast, toastError, confirmBox, promptBox, sheet } from './ui.js';
+import { fmtVolume, fmtDate } from './util.js';
 import { exportCsv } from './views-progress.js';
 
 // ================= CONNEXION / INSCRIPTION =================
@@ -107,13 +108,13 @@ export function settingsView(el, { go, logout }) {
 
       <form class="card stack" data-import>
         <h3>Importer mon historique</h3>
-        <p class="small muted">Tu viens de <b>Strong</b> ou <b>Hevy</b> ? Exporte tes séances en CSV depuis leurs réglages, puis choisis le fichier ici. Les exercices sont reconnus automatiquement ; ceux qu’on ne connaît pas sont créés.</p>
-        <input class="input" type="file" name="file" accept=".csv,text/csv" required>
+        <p class="small muted">Fichier exporté depuis <b>Strong</b> ou <b>Hevy</b> (CSV), export Fonte, ou ton carnet converti (<b>.fonte.json</b>). Les exercices sont reconnus automatiquement ; un aperçu s’affiche avant l’import, et une séance déjà présente n’est jamais importée deux fois.</p>
+        <input class="input" type="file" name="file" accept=".csv,.json,text/csv,application/json" required>
         <div class="row gap">
-          <label class="field grow"><span>Unité des charges (Strong)</span><select class="input" name="unit"><option value="kg">kg</option><option value="lb">livres (lb)</option></select></label>
-          <label class="field grow"><span>Visibilité</span><select class="input" name="visibility"><option value="private">Moi uniquement</option><option value="followers">Abonnés</option><option value="public">Tout le monde</option></select></label>
+          <label class="field grow"><span>Unité (Strong)</span><select class="input" name="unit"><option value="kg">kg</option><option value="lb">livres (lb)</option></select></label>
+          <label class="field grow"><span>Visibilité</span><select class="input" name="visibility"><option value="private">Moi uniquement</option><option value="followers">Abonnés et amis</option><option value="public">Tout le monde</option></select></label>
         </div>
-        <button class="btn">${icon('download')} Importer</button>
+        <button class="btn">${icon('download')} Voir l’aperçu</button>
         <p class="small" data-import-result></p>
       </form>
 
@@ -150,13 +151,11 @@ export function settingsView(el, { go, logout }) {
     const out = $('[data-import-result]', el);
     if (!file || !file.size) return;
     if (file.size > 14 * 1024 * 1024) { out.textContent = 'Fichier trop gros (14 Mo max).'; return; }
-    out.textContent = 'Import en cours…';
-    try {
-      const csv = await file.text();
-      const r = await api('/import', { method: 'POST', body: { csv, unit: f.get('unit'), visibility: f.get('visibility') } });
-      out.textContent = `✓ Format ${r.format} : ${r.imported} séance${r.imported > 1 ? 's' : ''} importée${r.imported > 1 ? 's' : ''}${r.skipped ? `, ${r.skipped} déjà présente${r.skipped > 1 ? 's' : ''}` : ''}${r.created ? `, ${r.created} exercice${r.created > 1 ? 's' : ''} créé${r.created > 1 ? 's' : ''}` : ''}.`;
-      toast('Import terminé');
-    } catch (err) { out.textContent = err.message; }
+    let parsed;
+    try { parsed = parseImportFile(await file.text(), f.get('unit')); } catch (err) { out.textContent = err.message; return; }
+    if (!parsed.workouts.length && !parsed.routines.length) { out.textContent = 'Aucune séance trouvée dans ce fichier.'; return; }
+    out.textContent = '';
+    importPreview(parsed, f.get('visibility'));
   });
 
   delegate(el, {
@@ -190,4 +189,39 @@ export function settingsView(el, { go, logout }) {
       catch (err) { toastError(err); }
     }
   });
+}
+
+// Aperçu avant import : rien n'est envoyé tant que l'utilisateur n'a pas confirmé
+function importPreview(parsed, visibility) {
+  const ws = parsed.workouts;
+  const sets = ws.reduce((n, w) => n + w.exercises.reduce((m, e) => m + e.sets.length, 0), 0);
+  const vol = ws.reduce((n, w) => n + w.exercises.reduce((m, e) => m + e.sets.reduce((k, s) => k + (s.kind !== 'W' ? s.weight * s.reps : 0), 0), 0), 0);
+  const names = [...new Set(ws.flatMap((w) => w.exercises.map((e) => e.name)))];
+  const fmt = (t) => fmtDate(t, { day: 'numeric', month: 'short', year: 'numeric' });
+  sheet('Aperçu de l’import', html`<div class="stack">
+    <div class="sum-grid">
+      <div><small>Séances</small><b>${ws.length}</b></div>
+      <div><small>Séries</small><b>${sets}</b></div>
+      <div><small>Volume</small><b>${fmtVolume(vol)}</b></div>
+    </div>
+    ${ws.length ? html`<p class="small">Du <b>${fmt(ws[0].started_at)}</b> au <b>${fmt(ws[ws.length - 1].started_at)}</b> · format ${parsed.format}</p>` : ''}
+    ${parsed.routines.length ? html`<p class="small">Séances types ajoutées : <b>${parsed.routines.map((r) => r.name).join(', ')}</b></p>` : ''}
+    <p class="small muted">${names.length} exercices : ${names.join(', ')}</p>
+    <div class="import-list">${ws.slice().reverse().slice(0, 40).map((w) => html`<div class="hist-row"><span class="grow"><b>${w.title}</b>
+      <small>${fmt(w.started_at)} · ${w.exercises.map((e) => `${e.name} ${e.sets.map((s) => s.reps).join('/')}`).join(' · ')}</small></span></div>`)}
+      ${ws.length > 40 ? html`<p class="muted small center">… et ${ws.length - 40} autres</p>` : ''}</div>
+    <button class="btn primary block lg" data-act="go">Importer ${ws.length} séance${ws.length > 1 ? 's' : ''}</button>
+    <p class="small" data-res></p>
+  </div>`, (el, close) => {
+    delegate(el, { go: async (b) => {
+      b.disabled = true; b.textContent = 'Import en cours…';
+      try {
+        const r = await api('/import', { method: 'POST', body: { parsed, visibility } });
+        toast(`✓ ${r.imported} séance${r.imported > 1 ? 's' : ''} importée${r.imported > 1 ? 's' : ''}`);
+        $('[data-res]', el).textContent = `✓ ${r.imported} importée${r.imported > 1 ? 's' : ''}${r.skipped ? `, ${r.skipped} déjà présente${r.skipped > 1 ? 's' : ''}` : ''}${r.routines ? `, ${r.routines} séance${r.routines > 1 ? 's' : ''} type${r.routines > 1 ? 's' : ''} créée${r.routines > 1 ? 's' : ''}` : ''}${r.created ? `, ${r.created} exercice${r.created > 1 ? 's' : ''} créé${r.created > 1 ? 's' : ''}` : ''}.`;
+        b.textContent = 'Terminé'; bus.emit('badges-refresh');
+        setTimeout(() => { close(); location.hash = '#/progress?tab=history'; }, 1500);
+      } catch (err) { $('[data-res]', el).textContent = err.message; b.disabled = false; b.textContent = 'Réessayer'; }
+    } });
+  }, { full: true });
 }
