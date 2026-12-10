@@ -153,7 +153,7 @@ export function settingsView(el, { go, logout }) {
     if (file.size > 14 * 1024 * 1024) { out.textContent = 'Fichier trop gros (14 Mo max).'; return; }
     let parsed;
     try { parsed = parseImportFile(await file.text(), f.get('unit')); } catch (err) { out.textContent = err.message; return; }
-    if (!parsed.workouts.length && !parsed.routines.length) { out.textContent = 'Aucune séance trouvée dans ce fichier.'; return; }
+    if (!parsed.workouts.length && !parsed.routines.length && !parsed.bodyScans.length) { out.textContent = 'Aucune séance trouvée dans ce fichier.'; return; }
     out.textContent = '';
     importPreview(parsed, f.get('visibility'));
   });
@@ -206,11 +206,12 @@ function importPreview(parsed, visibility) {
     </div>
     ${ws.length ? html`<p class="small">Du <b>${fmt(ws[0].started_at)}</b> au <b>${fmt(ws[ws.length - 1].started_at)}</b> · format ${parsed.format}</p>` : ''}
     ${parsed.routines.length ? html`<p class="small">Séances types ajoutées : <b>${parsed.routines.map((r) => r.name).join(', ')}</b></p>` : ''}
+    ${parsed.bodyScans.length ? html`<p class="small">Analyses corporelles : <b>${parsed.bodyScans.map((s) => s.date.split('-').reverse().join('/')).join(', ')}</b> (${parsed.bodyScans[0].source || 'Visbody'})</p>` : ''}
     <p class="small muted">${names.length} exercices : ${names.join(', ')}</p>
     <div class="import-list">${ws.slice().reverse().slice(0, 40).map((w) => html`<div class="hist-row"><span class="grow"><b>${w.title}</b>
       <small>${fmt(w.started_at)} · ${w.exercises.map((e) => `${e.name} ${e.sets.map((s) => s.reps).join('/')}`).join(' · ')}</small></span></div>`)}
       ${ws.length > 40 ? html`<p class="muted small center">… et ${ws.length - 40} autres</p>` : ''}</div>
-    <button class="btn primary block lg" data-act="go">Importer ${ws.length} séance${ws.length > 1 ? 's' : ''}</button>
+    <button class="btn primary block lg" data-act="go">Importer${ws.length ? ` ${ws.length} séance${ws.length > 1 ? 's' : ''}` : ''}${parsed.bodyScans.length ? `${ws.length ? ' et' : ''} ${parsed.bodyScans.length} analyse${parsed.bodyScans.length > 1 ? 's' : ''}` : ''}</button>
     <p class="small" data-res></p>
   </div>`, (el, close) => {
     delegate(el, { go: async (b) => {
@@ -218,9 +219,9 @@ function importPreview(parsed, visibility) {
       try {
         const r = await api('/import', { method: 'POST', body: { parsed, visibility } });
         toast(`✓ ${r.imported} séance${r.imported > 1 ? 's' : ''} importée${r.imported > 1 ? 's' : ''}`);
-        $('[data-res]', el).textContent = `✓ ${r.imported} importée${r.imported > 1 ? 's' : ''}${r.skipped ? `, ${r.skipped} déjà présente${r.skipped > 1 ? 's' : ''}` : ''}${r.routines ? `, ${r.routines} séance${r.routines > 1 ? 's' : ''} type${r.routines > 1 ? 's' : ''} créée${r.routines > 1 ? 's' : ''}` : ''}${r.created ? `, ${r.created} exercice${r.created > 1 ? 's' : ''} créé${r.created > 1 ? 's' : ''}` : ''}.`;
+        $('[data-res]', el).textContent = `✓ ${r.imported} importée${r.imported > 1 ? 's' : ''}${r.skipped ? `, ${r.skipped} déjà présente${r.skipped > 1 ? 's' : ''}` : ''}${r.routines ? `, ${r.routines} séance${r.routines > 1 ? 's' : ''} type${r.routines > 1 ? 's' : ''} créée${r.routines > 1 ? 's' : ''}` : ''}${r.created ? `, ${r.created} exercice${r.created > 1 ? 's' : ''} créé${r.created > 1 ? 's' : ''}` : ''}${r.scans ? `, ${r.scans} analyse${r.scans > 1 ? 's' : ''} corporelle${r.scans > 1 ? 's' : ''}` : ''}.`;
         b.textContent = 'Terminé'; bus.emit('badges-refresh');
-        setTimeout(() => { close(); location.hash = '#/progress?tab=history'; }, 1500);
+        setTimeout(() => { close(); location.hash = parsed.workouts.length ? '#/progress?tab=history' : '#/progress?tab=body'; }, 1500);
       } catch (err) { $('[data-res]', el).textContent = err.message; b.disabled = false; b.textContent = 'Réessayer'; }
     } });
   }, { full: true });

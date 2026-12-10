@@ -1,11 +1,11 @@
 // Service worker : l'app s'ouvre même sans réseau (pratique dans les salles en sous-sol).
 // Coquille de l'app en cache ; les données (Supabase) passent toujours par le réseau.
-const VERSION = 'fonte-v5';
+const VERSION = 'fonte-v6';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'config.js', 'css/app.css', 'vendor/supabase.js',
   'js/main.js', 'js/util.js', 'js/api.js', 'js/backend.js', 'js/ui.js', 'js/charts.js', 'js/cards.js', 'js/workout.js',
   'js/views-social.js', 'js/views-progress.js', 'js/views-chat.js', 'js/views-account.js', 'js/body.js', 'js/exinfo.js',
-  'js/share.js', 'js/programs.js', 'js/importer.js',
+  'js/share.js', 'js/programs.js', 'js/importer.js', 'js/bodyscan.js',
   'icons/icon-192.png', 'icons/apple-touch-icon.png'
 ];
 

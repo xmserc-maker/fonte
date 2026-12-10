@@ -80,6 +80,9 @@ const routes = [
   ['GET', /^\/measurements$/, () => rpc('measurements_list')],
   ['POST', /^\/measurements$/, (m, q, b) => rpc('measurement_add', { p_kind: b.kind, p_value: Number(b.value), p_date: b.date })],
   ['DELETE', /^\/measurements\/(\d+)$/, (m) => rpc('measurement_delete', { p_id: +m[1] })],
+  ['GET', /^\/body-scans$/, () => rpc('body_scans_list')],
+  ['POST', /^\/body-scans$/, (m, q, b) => rpc('body_scan_save', { p: b })],
+  ['DELETE', /^\/body-scans\/(\d+)$/, (m) => rpc('body_scan_delete', { p_id: +m[1] })],
 
   ['GET', /^\/users\/search$/, (m, q) => rpc('search_users', { p_q: q.get('q') || '' })],
   ['GET', /^\/users\/([\w-]+)\/workouts$/, (m, q) => rpc('user_workouts', { p_user: m[1], p_before: num(q.get('before')) })],
@@ -169,11 +172,11 @@ export function parseImportFile(text, unit = 'kg') {
       exercises: (w.exercises || []).map((e) => ({ name: String(e.name), notes: String(e.notes || ''), superset: e.superset || null,
         sets: (e.sets || []).map((s) => ({ kind: s.kind || 'N', weight: Number(s.weight) || 0, reps: Number(s.reps) || 0, seconds: Number(s.seconds) || 0, rpe: s.rpe ?? null })) }))
     })).filter((w) => Number.isFinite(w.started_at) && w.exercises.length).sort((x, y) => x.started_at - y.started_at);
-    return { format: 'Fonte', workouts, routines: Array.isArray(j.routines) ? j.routines : [] };
+    return { format: 'Fonte', workouts, routines: Array.isArray(j.routines) ? j.routines : [], bodyScans: Array.isArray(j.body_scans) ? j.body_scans : [] };
   }
   try {
     const p = importCsv(t, unit === 'lb' ? 0.45359237 : 1);
-    return { format: p.format, workouts: p.workouts, routines: [] };
+    return { format: p.format, workouts: p.workouts, routines: [], bodyScans: [] };
   } catch (e) { throw new BackendError(e.message); }
 }
 
@@ -223,8 +226,11 @@ async function importHistory({ parsed, visibility }) {
       routines++;
     }
   }
+  // analyses corporelles (mises à jour si la date existe déjà)
+  let scans = 0;
+  for (const sc of parsed.bodyScans || []) { await rpc('body_scan_save', { p: sc }); scans++; }
   state.exercises = null;
-  return { format: parsed.format, imported, skipped, created, routines };
+  return { format: parsed.format, imported, skipped, created, routines, scans };
 }
 
 // ---------- File d'envoi hors-ligne des séances ----------

@@ -4,6 +4,7 @@ import { topbar, loading, emptyState, toast, toastError, confirmBox, promptBox }
 import { lineChart, barChart, hBars, heatmap, ring } from './charts.js';
 import { bodyMap } from './body.js';
 import { exerciseDetails } from './exinfo.js';
+import { bodyScanSection } from './bodyscan.js';
 
 // ================= PROGRÈS =================
 export async function progressView(el, { go, query }) {
@@ -161,6 +162,7 @@ async function bodyTab(body) {
     const unit = kind === 'Masse grasse' ? ' %' : ' cm';
     const lastOf = (k) => { const l = ms.rows.filter((r) => r.kind === k); return l[l.length - 1]; };
     body.innerHTML = html`<div class="stack">
+      <div data-scans>${loading()}</div>
       <h3 class="section-title">Poids de corps</h3>
       <form class="card row gap" data-bw>
         <label class="field grow"><span>Poids du jour (kg)</span><input class="input lg-input" name="weight" inputmode="decimal" placeholder="${last ? fmtNum(last.weight) : '75'}" required></label>
@@ -187,6 +189,7 @@ async function bodyTab(body) {
           <button class="icon-btn sm" data-act="delm" data-id="${r.id}" aria-label="Supprimer">${icon('trash')}</button></div>`)}</div></details></div>`
         : html`<p class="muted small">Mesure toujours au même endroit, muscle relâché, une fois par mois.</p>`}
     </div>`.s;
+    bodyScanSection($('[data-scans]', body));
     $('[data-bw]', body).addEventListener('submit', async (e) => {
       e.preventDefault();
       const f = new FormData(e.target);

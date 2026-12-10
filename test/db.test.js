@@ -225,3 +225,25 @@ test('stats, classement, corps, import, suppression du compte', async () => {
   assert.equal((await db.query('select count(*)::int n from public.profiles where username = $1', ['carol'])).rows[0].n, 0);
   await fails(rpc('carol', 'get_me'), /Non connecté/);
 });
+
+test('analyses corporelles : privées, mise à jour par date, poids reporté', async () => {
+  await signup('fanny');
+  const scan = { date: '2026-11-22', time: '17:27', source: 'Visbody', score: 85,
+    metrics: { WT: { v: 82.4, l: 69.3, h: 84.7 }, PBF: { v: 7.7, l: 10, h: 20 } },
+    segments: { trunk: { muscle: { v: 35.7, status: 3 }, fat: { v: 1.45, status: 1 } } } };
+  await rpc('fanny', 'body_scan_save', { p: scan });
+  await rpc('fanny', 'body_scan_save', { p: { ...scan, score: 86 } }); // même date : mise à jour
+  const list = await rpc('fanny', 'body_scans_list');
+  assert.equal(list.length, 1);
+  assert.equal(list[0].score, 86);
+  assert.equal(list[0].metrics.WT.v, 82.4);
+  assert.equal(list[0].segments.trunk.muscle.status, 3);
+  assert.deepEqual((await rpc('fanny', 'bodyweight_list')).map((b) => b.weight), [82.4]);
+  assert.deepEqual(await rpc('bob', 'body_scans_list'), []);
+  await fails(rpc('fanny', 'body_scan_save', { p: { date: 'hier', metrics: {} } }), /Date invalide/);
+  await fails(rpc('fanny', 'body_scan_save', { p: { date: '2026-11-23', metrics: { WT: { v: 'beaucoup' } } } }), /Valeur invalide/);
+  await rpc('bob', 'body_scan_delete', { p_id: list[0].id });
+  assert.equal((await rpc('fanny', 'body_scans_list')).length, 1);
+  await rpc('fanny', 'body_scan_delete', { p_id: list[0].id });
+  assert.equal((await rpc('fanny', 'body_scans_list')).length, 0);
+});
