@@ -743,3 +743,5 @@ a.tab { display: inline-flex; align-items: center; gap: 6px; }
 .scan-table tbody th small { display: block; color: var(--muted); font-weight: 500; font-size: 11px; }
 .scan-table td .delta { display: block; font-size: 10px; }
 .scan-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+.chart .lbl.val { fill: var(--text); font-size: 10px; font-weight: 600; opacity: .85; }

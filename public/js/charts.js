@@ -23,12 +23,23 @@ export function lineChart(points, { height = 160, unit = '', fmt = fmtNum } = {}
   const gid = 'g' + Math.random().toString(36).slice(2, 8);
   const grid = [0.25, 0.5, 0.75].map((f) => `<line x1="${pad.l}" x2="${W - pad.r}" y1="${pad.t + f * (height - pad.t - pad.b)}" y2="${pad.t + f * (height - pad.t - pad.b)}" class="grid"/>`).join('');
   const dots = points.length <= 40 ? points.map((p) => `<circle cx="${X(p.x).toFixed(1)}" cy="${Y(p.y).toFixed(1)}" r="2.6" class="dot"/>`).join('') : '';
+  // Valeur de chaque point (jusqu'à 12 points ; au-delà : premier et dernier). Au-dessus du point,
+  // ou en dessous s'il est dans un creux, pour ne pas chevaucher la courbe.
+  const labelled = points.length <= 12 ? points : [points[0], last];
+  const values = labelled.filter((p) => p !== best).map((p) => {
+    const i = points.indexOf(p);
+    const nb = [points[i - 1], points[i + 1]].filter(Boolean);
+    const below = nb.length && nb.every((n) => n.y > p.y);
+    const y = below ? Math.min(Y(p.y) + 14, height - pad.b - 2) : Math.max(Y(p.y) - 8, 10);
+    return `<text x="${Math.min(Math.max(X(p.x), 18), W - 18).toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle" class="lbl val">${esc(fmt(p.y))}</text>`;
+  }).join('');
   return raw(`<svg class="chart" viewBox="0 0 ${W} ${height}" role="img" aria-label="Évolution">
     <defs><linearGradient id="${gid}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" class="area-top"/><stop offset="1" class="area-bottom"/></linearGradient></defs>
     ${grid}
     <path d="${area}" fill="url(#${gid})"/>
     <path d="${d}" class="line"/>
     ${dots}
+    ${values}
     <circle cx="${X(best.x).toFixed(1)}" cy="${Y(best.y).toFixed(1)}" r="4.5" class="best"/>
     <text x="${Math.min(Math.max(X(best.x), 40), W - 40).toFixed(1)}" y="${Math.max(Y(best.y) - 9, 11).toFixed(1)}" text-anchor="middle" class="lbl strong">${esc(fmt(best.y))}${esc(unit)}</text>
     <text x="${pad.l}" y="${height - 4}" class="lbl">${esc(date(minX))}</text>
