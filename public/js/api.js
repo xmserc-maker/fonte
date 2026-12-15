@@ -172,7 +172,8 @@ export function parseImportFile(text, unit = 'kg') {
       exercises: (w.exercises || []).map((e) => ({ name: String(e.name), notes: String(e.notes || ''), superset: e.superset || null,
         sets: (e.sets || []).map((s) => ({ kind: s.kind || 'N', weight: Number(s.weight) || 0, reps: Number(s.reps) || 0, seconds: Number(s.seconds) || 0, rpe: s.rpe ?? null })) }))
     })).filter((w) => Number.isFinite(w.started_at) && w.exercises.length).sort((x, y) => x.started_at - y.started_at);
-    return { format: 'Fonte', workouts, routines: Array.isArray(j.routines) ? j.routines : [], bodyScans: Array.isArray(j.body_scans) ? j.body_scans : [] };
+    return { format: 'Fonte', workouts, routines: Array.isArray(j.routines) ? j.routines : [], bodyScans: Array.isArray(j.body_scans) ? j.body_scans : [],
+      exerciseDefs: Array.isArray(j.exercises) ? j.exercises : [] };
   }
   try {
     const p = importCsv(t, unit === 'lb' ? 0.45359237 : 1);
@@ -190,11 +191,14 @@ async function importHistory({ parsed, visibility }) {
     for (const a of e.aliases || []) if (!index.has(norm(a))) index.set(norm(a), e.id);
   }
   let created = 0;
+  // exercices inconnus : définition fournie par le fichier (muscle, matériel), sinon « Corps entier »
+  const defs = new Map((parsed.exerciseDefs || []).map((d) => [norm(d.name), d]));
   const idOf = async (name, sets) => {
     const k = norm(name);
     if (!index.has(k)) {
-      const type = sets.length && sets.every((s) => !s.reps && s.seconds) ? 'time' : 'weight';
-      const e = await rpc('create_exercise', { p: { name: String(name).slice(0, 60), muscle: 'Corps entier', equipment: 'Autre', type } });
+      const d = defs.get(k) || {};
+      const type = d.type || (sets.length && sets.every((s) => !s.reps && s.seconds) ? 'time' : 'weight');
+      const e = await rpc('create_exercise', { p: { name: String(name).slice(0, 60), muscle: MUSCLES.includes(d.muscle) ? d.muscle : 'Corps entier', equipment: EQUIPMENT.includes(d.equipment) ? d.equipment : 'Autre', type } });
       index.set(k, e.id); created++;
     }
     return index.get(k);
